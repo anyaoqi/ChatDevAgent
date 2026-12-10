@@ -8,7 +8,12 @@
 
 ### `autofix-patrol`（群内开关定时巡检插件）
 
-配合可选 Skill `ai-plugin/skills/autofix-patrol` 使用，由本地常驻的 `weaver` 充当定时器，在任意聊天群内 `@机器人` 即可远程开关挂机巡检：
+配合可选 Skill `ai-plugin/skills/autofix-patrol` 使用，由本地常驻的 `weaver` 充当定时器，在任意聊天群内 `@机器人` 即可远程开关挂机巡检。
+
+> **首次使用前置条件**：本机需先安装 `adev` CLI 并完成敏捷系统登录或 API Key 配置（二选一），否则在群里发送「开启巡检 / 立即巡检」时会自动拦截并提示：
+> - 交互登录：`adev login`
+> - 配置 API Key：`adev config set-token <你的API_KEY>`
+> - 验证身份：`adev me --json`
 
 | 群内指令 | 说明 |
 |---|---|

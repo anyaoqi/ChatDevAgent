@@ -11,6 +11,8 @@
 
 先在本机启动 **`weaver`** 常驻服务（双击 `weaver/start.bat` 或 `weaver/start-bg.bat`，默认监听 `http://127.0.0.1:17173`）。所有 OA 密钥仅保存在 `weaver/.env` 中，本插件包不需要再填任何 OA 凭证。
 
+> 如需启用可选的敏捷自动巡检 Skill（`autofix-patrol`），首次使用前还需在本机终端完成 `adev` 身份配置（二选一）：`adev login` 或 `adev config set-token <你的API_KEY>`（可用 `adev me --json` 验证）。
+
 ---
 
 ## 安装方式

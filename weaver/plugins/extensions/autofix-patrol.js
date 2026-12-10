@@ -15,10 +15,77 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
+const { spawn } = require('node:child_process');
 
 const SILENT_TOKEN = '[PATROL_SILENT]';
 const TICK_MS = 15 * 1000;
 const INFLIGHT_TIMEOUT_MS = 40 * 60 * 1000;
+
+function checkAdevAuth(timeoutMs = 6000) {
+  return new Promise((resolve) => {
+    let stdout = '';
+    let stderr = '';
+    let finished = false;
+    const child = spawn('adev me --json', { shell: true, windowsHide: true });
+    const timer = setTimeout(() => {
+      if (finished) return;
+      finished = true;
+      try { child.kill(); } catch { /* 忽略 */ }
+      resolve({ ok: false, reason: 'timeout', message: '检查 adev 登录态超时（请确认网络及 adev CLI 可用）' });
+    }, timeoutMs);
+
+    child.stdout.on('data', (d) => { stdout += d.toString('utf8'); });
+    child.stderr.on('data', (d) => { stderr += d.toString('utf8'); });
+    child.on('error', (e) => {
+      if (finished) return;
+      finished = true;
+      clearTimeout(timer);
+      resolve({ ok: false, reason: 'not_installed', message: `未找到 adev 命令（${e.message}）` });
+    });
+    child.on('close', (code) => {
+      if (finished) return;
+      finished = true;
+      clearTimeout(timer);
+      if (code !== 0) {
+        const errText = (stderr || stdout).trim();
+        const notFound = /not recognized|command not found|不是内部或外部命令/i.test(errText);
+        return resolve({
+          ok: false,
+          reason: notFound ? 'not_installed' : 'unauthenticated',
+          message: notFound
+            ? '本机未安装 adev CLI'
+            : '本机 adev 尚未登录或 API Key 无效',
+        });
+      }
+      try {
+        const s = stdout.indexOf('{');
+        const e = stdout.lastIndexOf('}');
+        const obj = (s >= 0 && e > s) ? JSON.parse(stdout.slice(s, e + 1)) : null;
+        if (!obj || (!obj.id && !obj.username && !obj.nickname)) {
+          return resolve({ ok: false, reason: 'unauthenticated', message: '本机 adev 尚未登录或返回身份为空' });
+        }
+        const label = obj.nickname && obj.username
+          ? `${obj.nickname} (${obj.username})`
+          : (obj.nickname || obj.username || `#${obj.id}`);
+        return resolve({ ok: true, user: { id: obj.id, username: obj.username, nickname: obj.nickname }, label });
+      } catch {
+        return resolve({ ok: false, reason: 'unauthenticated', message: '无法解析 adev 身份信息，请重新登录' });
+      }
+    });
+  });
+}
+
+function buildAuthGuideText(authRes) {
+  return [
+    `⚠️ **无法启动敏捷巡检**：${authRes.message || '尚未登录敏捷系统'}`,
+    '',
+    '首次使用请先在本机终端完成身份配置（二选一）：',
+    '1. 交互登录：`adev login`',
+    '2. 配置 API Key：`adev config set-token <你的API_KEY>`',
+    '',
+    '配置完成后可运行 `adev me --json` 验证，再回到群里重新触发即可。',
+  ].join('\n');
+}
 
 function parseHHMM(str, fallbackMinutes) {
   const m = String(str || '').trim().match(/^(\d{1,2}):(\d{2})$/);
@@ -250,6 +317,12 @@ module.exports = {
     ctx.registerCommand(['开启巡检', '开启自动巡检', '挂机修bug', '挂机修 bug', '/patrol on'], async ({
       channel, chatId, chatType, senderName, senderId, agent, meta, args, reply,
     }) => {
+      const auth = await checkAdevAuth();
+      if (!auth.ok) {
+        await reply(buildAuthGuideText(auth), { markdown: true });
+        return true;
+      }
+
       const agentId = agent?.id || '_default';
       const key = makeKey(channel, chatId, agentId);
       const { intervalMin, allDay, extraArgs } = parseStartArgs(args, defaultIntervalMin);
@@ -280,6 +353,7 @@ module.exports = {
 
       const lines = [
         '✅ **已开启本群定时巡检**（`autofix-patrol`）',
+        `· 敏捷身份：${auth.label}`,
         `· 频率：每 **${intervalMin}** 分钟一次`,
         `· 时段：${allDay ? '全天（7×24）' : windowDesc}`,
         `· 下次巡检：${formatTime(nextRunAt)}`,
@@ -287,7 +361,7 @@ module.exports = {
       if (extraArgs) lines.push(`· 附加范围：${extraArgs}`);
       lines.push('· 策略：无新缺陷静默不刷屏，有修复进展或需人工确认时自动推送本群（发送「停止巡检」可随时关闭）。');
 
-      console.log(`[autofix-patrol] 开启定时巡检 key=${key} interval=${intervalMin}m allDay=${allDay} next=${formatTime(nextRunAt)}`);
+      console.log(`[autofix-patrol] 开启定时巡检 key=${key} user=${auth.label} interval=${intervalMin}m allDay=${allDay} next=${formatTime(nextRunAt)}`);
       await reply(lines.join('\n'), { markdown: true });
       return true;
     });
@@ -341,6 +415,12 @@ module.exports = {
     ctx.registerCommand(['立即巡检', '/patrol now'], async ({
       channel, chatId, chatType, senderName, senderId, agent, meta, args, reply,
     }) => {
+      const auth = await checkAdevAuth();
+      if (!auth.ok) {
+        await reply(buildAuthGuideText(auth), { markdown: true });
+        return true;
+      }
+
       const agentId = agent?.id || '_default';
       const key = makeKey(channel, chatId, agentId);
       let item = schedules.get(key);
