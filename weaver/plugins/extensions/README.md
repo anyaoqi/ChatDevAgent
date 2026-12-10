@@ -6,13 +6,13 @@
 
 > 支持自动发现两类扩展入口：
 > 1. `weaver/plugins/extensions/<id>.js` 或 `<id>/index.js`
-> 2. Skill 随附扩展：`ai-plugin/skills/<id>/scripts/weaver-extension.js`（或 `<id>/weaver-extension.js`）
+> 2. Skill 声明式扩展：在 `ai-plugin/skills/<id>/SKILL.md` frontmatter 中通过 `extension: <相对路径>` 声明（按功能命名，例如 `scripts/scheduler.js`）
 
 ## 已内置插件
 
 ### `autofix-patrol`（群内开关定时巡检插件）
 
-随 Skill 打包在 `ai-plugin/skills/autofix-patrol/scripts/weaver-extension.js`，由本地常驻的 `weaver` 充当定时器，在任意聊天群内 `@机器人` 即可远程开关挂机巡检。
+随 Skill 打包在 `ai-plugin/skills/autofix-patrol/scripts/scheduler.js`（由 `SKILL.md` 的 `extension` 字段声明），由本地常驻的 `weaver` 充当定时器，在任意聊天群内 `@机器人` 即可远程开关挂机巡检。
 
 > **首次使用前置条件**：本机需先安装 `adev` CLI 并完成敏捷系统登录或 API Key 配置（二选一），否则在群里发送「开启巡检 / 立即巡检」时会自动拦截并提示：
 > - 交互登录：`adev login`

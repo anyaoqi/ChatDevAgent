@@ -1,5 +1,5 @@
-// 群内开关定时巡检扩展插件（配合可选 Skill: autofix-patrol）
-// 启用方式：在 weaver/.env 中设置 EXTENSIONS=autofix-patrol（多个插件用逗号分隔）
+// 敏捷缺陷定时巡检调度器（配合 autofix-patrol Skill）
+// 通过通用 register(ctx) 扩展协议接入消息宿主，按群维护定时巡检计划与静默防重入控制。
 //
 // 群内指令（@机器人 后发送）：
 //   开启巡检 [间隔分钟] [全天] [补充说明]   | /patrol on

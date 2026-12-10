@@ -1,5 +1,6 @@
 ---
 name: autofix-patrol
+extension: scripts/scheduler.js
 description: 【可选用 Skill · 默认不启用】自动巡检并修复敏捷系统（AgileDev / scrum.chitem.com）中指派给自己（或多个人）的 Pending / Reopened 缺陷。不固定项目和人：身份由本机 adev API Key（adev me）推断，项目、仓库、开发/测试分支、Orca run 从工作区与 git 自动推断，模型从参数/环境变量/缓存读取。仅当用户显式要求「自动巡检」「开启巡检」「盯一下缺陷」「挂机修 bug」「自动修 bug」「巡检汇报」「停止巡检」「跑一轮巡检」「用巡检模式处理 BUG-xxx」「autofix-patrol」时使用；日常单条 Bug 修复（如仅说「处理 BUG-xxx」）不要自动触发本 Skill，应走常规开发流程。
 allowed-tools:
   - Bash(adev:*)

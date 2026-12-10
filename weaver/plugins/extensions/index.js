@@ -1,6 +1,27 @@
 const fs = require('node:fs');
 const path = require('node:path');
 
+function resolveSkillDeclaredExtension(skillDir) {
+  const skillMd = path.join(skillDir, 'SKILL.md');
+  if (!fs.existsSync(skillMd)) return null;
+  try {
+    const raw = fs.readFileSync(skillMd, 'utf8').replace(/\r\n/g, '\n');
+    const fm = raw.match(/^---\n([\s\S]*?)\n---/);
+    if (!fm) return null;
+    const m = fm[1].match(/^extension\s*:\s*(.+)$/m);
+    if (!m) return null;
+    const rel = m[1].trim().replace(/^["']|["']$/g, '');
+    if (!rel) return null;
+    const abs = path.resolve(skillDir, rel);
+    // 安全边界：入口文件必须位于当前 Skill 目录内
+    const base = path.resolve(skillDir);
+    if (!abs.startsWith(base + path.sep)) return null;
+    return fs.existsSync(abs) ? abs : null;
+  } catch {
+    return null;
+  }
+}
+
 function resolveExtensionEntry(id, extraDirs = [], repoRoot = '') {
   const searchDirs = [__dirname, ...extraDirs];
   for (const base of searchDirs) {
@@ -9,15 +30,10 @@ function resolveExtensionEntry(id, extraDirs = [], repoRoot = '') {
     const fileEntry = path.join(base, `${id}.js`);
     if (fs.existsSync(fileEntry)) return fileEntry;
   }
-  // 支持自动发现 ai-plugin/skills/<id>/ 随附的 weaver 扩展插件
+  // 低耦合声明式发现：读取 ai-plugin/skills/<id>/SKILL.md frontmatter 中的 extension 字段
   const root = repoRoot || path.resolve(__dirname, '..', '..', '..');
-  const skillCandidates = [
-    path.join(root, 'ai-plugin', 'skills', id, 'scripts', 'weaver-extension.js'),
-    path.join(root, 'ai-plugin', 'skills', id, 'weaver-extension.js'),
-  ];
-  for (const candidate of skillCandidates) {
-    if (fs.existsSync(candidate)) return candidate;
-  }
+  const declared = resolveSkillDeclaredExtension(path.join(root, 'ai-plugin', 'skills', id));
+  if (declared) return declared;
   return null;
 }
 
