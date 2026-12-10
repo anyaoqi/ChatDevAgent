@@ -1,13 +1,22 @@
 const fs = require('node:fs');
 const path = require('node:path');
 
-function resolveExtensionEntry(id, extraDirs = []) {
+function resolveExtensionEntry(id, extraDirs = [], repoRoot = '') {
   const searchDirs = [__dirname, ...extraDirs];
   for (const base of searchDirs) {
     const dirEntry = path.join(base, id, 'index.js');
     if (fs.existsSync(dirEntry)) return dirEntry;
     const fileEntry = path.join(base, `${id}.js`);
     if (fs.existsSync(fileEntry)) return fileEntry;
+  }
+  // 支持自动发现 ai-plugin/skills/<id>/ 随附的 weaver 扩展插件
+  const root = repoRoot || path.resolve(__dirname, '..', '..', '..');
+  const skillCandidates = [
+    path.join(root, 'ai-plugin', 'skills', id, 'scripts', 'weaver-extension.js'),
+    path.join(root, 'ai-plugin', 'skills', id, 'weaver-extension.js'),
+  ];
+  for (const candidate of skillCandidates) {
+    if (fs.existsSync(candidate)) return candidate;
   }
   return null;
 }
@@ -17,9 +26,9 @@ function createExtensionRegistry(config) {
 
   function loadEnabled() {
     for (const id of (config.extensions || [])) {
-      const entry = resolveExtensionEntry(id, config.extensionPluginDirs);
+      const entry = resolveExtensionEntry(id, config.extensionPluginDirs, config.repoRoot);
       if (!entry) {
-        throw new Error(`无法加载扩展插件 "${id}"：未在 weaver/extensions/ 找到入口文件`);
+        throw new Error(`无法加载扩展插件 "${id}"：未在 weaver/plugins/extensions/ 或 ai-plugin/skills/${id}/ 找到入口文件`);
       }
       const mod = require(entry);
       const registerFn = typeof mod === 'function' ? mod : (mod?.register || mod?.start);
