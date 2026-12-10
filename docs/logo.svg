@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <!-- 与定稿图一致的精致负空间切角 -->
+    <mask id="bubble-cutout">
+      <rect width="512" height="512" fill="#FFFFFF"/>
+      <circle cx="388" cy="146" r="36" fill="#000000"/>
+    </mask>
+  </defs>
+
+  <!-- 1. 深炭黑圆角方底板 -->
+  <rect x="0" y="0" width="512" height="512" rx="116" fill="#121316"/>
+
+  <!-- 2. 纯白几何聊天气泡（Chat） -->
+  <g mask="url(#bubble-cutout)">
+    <path d="M 152 126
+             H 360
+             A 56 56 0 0 1 416 182
+             V 294
+             A 56 56 0 0 1 360 350
+             H 214
+             L 154 398
+             C 144 406 130 399 132 386
+             L 140 349
+             A 56 56 0 0 1 96 294
+             V 182
+             A 56 56 0 0 1 152 126
+             Z"
+          fill="#F8F9FA"/>
+  </g>
+
+  <!-- 3. 终端提示符 >_（Dev） -->
+  <path d="M 164 196 L 218 240 L 164 284"
+        fill="none"
+        stroke="#121316"
+        stroke-width="28"
+        stroke-linecap="round"
+        stroke-linejoin="round"/>
+  <path d="M 250 284 L 324 284"
+        fill="none"
+        stroke="#FF5500"
+        stroke-width="28"
+        stroke-linecap="round"/>
+
+  <!-- 4. 右上角精致信号橙小圆点（Agent） -->
+  <circle cx="388" cy="146" r="20" fill="#FF5500"/>
+</svg>

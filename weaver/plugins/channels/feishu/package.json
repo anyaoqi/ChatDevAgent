@@ -1,0 +1,9 @@
+{
+  "name": "weaver-channel-feishu",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Weaver 飞书通道插件（基于飞书官方 WebSocket 长连接）",
+  "dependencies": {
+    "@larksuiteoapi/node-sdk": "^1.38.0"
+  }
+}

@@ -1,0 +1,37 @@
+{
+  "_comment": "多开发 Agent 注册表（复制为 agents.json 后生效，支持热重载）。每个开发 Agent 对应泛微 OA 后台一个独立机器人账号（独立回调 URL + secret + webhookToken + signSecret），可自由混用 OpenMausBot 与 Orca。",
+  "agents": {
+    "dev-a": {
+      "name": "开发Agent A",
+      "maxConcurrent": 2,
+      "overrides": {
+        "agentBackend": "openmausbot",
+        "agentBot": "dev_a"
+      },
+      "oa": {
+        "uid": "1796378010700005235",
+        "name": "开发Agent A",
+        "webhookPath": "/webhook/weaver-oa/dev-a",
+        "callbackSecret": "wv_cb_dev_a_secret",
+        "webhookToken": "robot_a_webhook_token",
+        "signSecret": "robot_a_sign_secret"
+      }
+    },
+    "dev-b": {
+      "name": "开发Agent B",
+      "maxConcurrent": 2,
+      "overrides": {
+        "agentBackend": "orca",
+        "orcaProvider": "claude"
+      },
+      "oa": {
+        "uid": "1796378010700005236",
+        "name": "开发Agent B",
+        "webhookPath": "/webhook/weaver-oa/dev-b",
+        "callbackSecret": "wv_cb_dev_b_secret",
+        "webhookToken": "robot_b_webhook_token",
+        "signSecret": "robot_b_sign_secret"
+      }
+    }
+  }
+}

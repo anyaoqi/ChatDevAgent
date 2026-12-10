@@ -1,0 +1,5 @@
+{
+  "name": "ai-native-oa",
+  "version": "1.0.0",
+  "description": "泛微 OA 客户群协作与个人 AI 研发插件包（含 OA 群回复/看图规范 Skill、项目目录映射 Skill、产品/开发 Agent 及本机 weaver-oa MCP 连接器）"
+}

@@ -1,0 +1,26 @@
+# 环境变量与密钥（绝不提交）
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# 本地运行时数据与日志
+weaver/logs/
+weaver/agents.json
+weaver/groups.json
+weaver/tasks.json
+ai-plugin/mcp-config.generated.json
+
+# 暂留运行工作区与历史归档
+openmausbot-verify/
+archive/
+
+# 依赖与构建缓存
+node_modules/
+npm-debug.log*
+yarn-debug.log*
+pnpm-debug.log*
+.DS_Store
+Thumbs.db
+*.log

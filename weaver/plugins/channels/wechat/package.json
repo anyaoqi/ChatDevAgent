@@ -1,0 +1,9 @@
+{
+  "name": "weaver-channel-wechat",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Weaver 微信通道插件（基于腾讯官方 iLink Bot API）",
+  "dependencies": {
+    "qrcode-terminal": "^0.12.0"
+  }
+}

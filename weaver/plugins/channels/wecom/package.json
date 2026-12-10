@@ -1,0 +1,9 @@
+{
+  "name": "weaver-channel-wecom",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Weaver 企业微信通道插件（基于企微官方智能机器人 WebSocket 长连接）",
+  "dependencies": {
+    "@wecom/aibot-node-sdk": "^1.0.0"
+  }
+}
