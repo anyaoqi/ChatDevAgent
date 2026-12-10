@@ -2,9 +2,22 @@
 
 用于在不修改 `weaver/core/` 内核的前提下，以插件形式扩展消息处理链与自定义指令。
 
-在 `weaver/.env` 中配置 `EXTENSIONS=my-ext`（支持逗号分隔多开）即可启用。
+在 `weaver/.env` 中配置 `EXTENSIONS=autofix-patrol`（支持逗号分隔多开）即可启用。
 
-## 最小示例（`weaver/extensions/ping.js`）
+## 已内置插件
+
+### `autofix-patrol`（群内开关定时巡检插件）
+
+配合可选 Skill `ai-plugin/skills/autofix-patrol` 使用，由本地常驻的 `weaver` 充当定时器，在任意聊天群内 `@机器人` 即可远程开关挂机巡检：
+
+| 群内指令 | 说明 |
+|---|---|
+| `开启巡检` / `开启巡检 15` / `开启巡检 15 全天` / `/patrol on` | 开启本群定时巡检（默认工作日 `09:30–18:30` 每 10 分钟；支持自定义间隔与 `全天` 模式，无新缺陷自动静默不刷屏） |
+| `停止巡检` / `关闭巡检` / `/patrol off` | 停止本群定时巡检 |
+| `巡检状态` / `/patrol status` | 立即查看本群开关、频率、上次/下次巡检时间与最近结果（零 Token 消耗） |
+| `立即巡检` / `/patrol now` | 不改定时开关，立即跑一轮并汇报结果 |
+
+## 最小示例（`weaver/plugins/extensions/ping.js`）
 
 ```js
 module.exports = {

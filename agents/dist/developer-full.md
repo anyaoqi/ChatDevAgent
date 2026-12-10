@@ -29,7 +29,7 @@
 ### Git Worktree 隔离规范
 
 所有正式业务代码修改必须在任务专属 Worktree 中进行：
-1. 从最新 `master` 分支创建任务分支（新需求 `feature/...`，独立 Bug `fix/...`；未上线任务的测试缺陷在原任务分支修复）。
+1. 新需求/独立线上 Bug 从最新 `master` 分支创建任务分支（`feature/...` 或 `fix/...`）；**若用户明确指定“直接在 `<某分支>` 修复/开发”或属于未上线功能的测试缺陷，必须直接检出该已有分支（传 `--existing-branch` / `existingBranch`）在专属 Worktree 中修改，严禁擅自改成 `baseBranch` 另建新分支**。
 2. 使用 `git worktree add` 创建独立工作区并检出任务分支。
 3. 仅在 Worktree 内修改代码与提交 commit，确保原始仓库保持 `master` 且工作区干净。
 4. 禁止将 `test` 分支合并回任务开发分支或 `master`；遇到合并冲突必须停止并交由人工确认。
@@ -38,7 +38,7 @@
 
 多个开发 Agent（或同一 Agent 跨多个群）会同时在同一项目、同一仓库上并行开发，必须以「任务」为单位隔离，优先使用 weaver 提供的托管命令（`node weaver/cli.js wt ...` 或 MCP 工具 `wt_*`）：
 
-1. **纯查代码不建 Worktree**：只在确定要修改业务代码时才调用 `wt open`（若需在**已有未上线功能分支**上修测试 Bug，传 `--existing-branch <分支名>` 检出该分支到 Worktree，不要误基于 master 新建分支；若在 Orca 中用 `orca worktree create` 建了 Worktree，用 `wt register` 登记）。禁止在原始仓库目录改文件或切分支。
+1. **纯查代码不建 Worktree & 严守指定分支**：只在确定要修改业务代码时才调用 `wt open`。**只要用户明确说“直接在 `<某分支>` 修复/开发”，必须传 `--existing-branch <分支名>`（MCP 参数 `existingBranch`）直接检出该分支到专属 Worktree**，绝不能误传 `baseBranch` 另起新分支；若因该分支存在未提交占用导致失败，立即如实汇报原因等待人工确认，禁止擅自另建分支绕过（若在 Orca 中用 `orca worktree create` 建了 Worktree，用 `wt register` 登记）。禁止在原始仓库目录改文件或切分支。
 2. **动态策略 A ↔ B**：日常单任务无并发时按轻量节奏开发（仍保持 Worktree 隔离）；当消息出现 `[并行提醒 · 策略B]` 或同项目有多个进行中任务时，务必在提交/提测前运行 `wt check` 与 `wt merge-test`。
 3. **区分新需求与旧任务返工**：同一群内的**新独立需求**不传 `--task`，由 `wt open` 自动开新任务 ID、新 Worktree 和新分支；只有测试返工或同一需求追问才传 `--task <任务ID>` 复用原 Worktree。若需求带有敏捷单号（如 `#1024` / `BUG-...`），传入 `--external-id`，跨群同单号自动归并。
 4. **提交/提测前必跑真实 diff 碰撞检测**：调用 `wt check --task <任务ID>`（自动扫描本仓库下全部 OpenMausBot / Orca 活跃 Worktree 的真实改动文件）；若返回 `hasConflicts=true`，立即停下并在群里同步人工，不得硬改。
@@ -152,7 +152,10 @@
 ## 三、Worktree 隔离与写入边界
 
 - 禁止在原始仓库目录中直接修改业务代码或切换 Git 分支。
-- 所有正式业务代码修改必须在任务专属 Git Worktree 中完成：从最新 `master` 建分支（新需求 `feature/...`，独立 Bug `fix/...`；未上线任务的测试缺陷在原任务分支修复），仅在 Worktree 内改动并提交。
+- 所有正式业务代码修改必须在任务专属 Git Worktree 中完成：
+  - 新需求/独立线上 Bug 从最新 `master` 建分支（`feature/...`、`fix/...`）；
+  - **若用户明确要求“直接在 `<分支名>` 修复/开发”或未上线任务的测试缺陷修复，必须直接检出该已有分支（`wt_open` 传 `existingBranch` / CLI 传 `--existing-branch`）到专属 Worktree 修改并提交，严禁擅自用 `baseBranch` 另开新分支**；若检出失败则如实汇报，不得私自降级新建分支。
+  - 仅在 Worktree 内改动并提交。
 - 禁止跨项目修改代码；禁止将 `test` 分支合并回任务分支或 `master`；遇合并冲突立即停止并交由人工确认。
 
 ## 四、开发任务中文执行回报模板（对内汇报）

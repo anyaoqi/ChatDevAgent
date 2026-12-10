@@ -152,13 +152,18 @@ function createRuntimeHost() {
   }
 
   async function runCustomCommand(cmdLower, payload) {
+    const rawText = String(payload?.text || '').trim();
     for (const entry of [...commands]) {
-      if (!entry.keywords.includes(cmdLower)) continue;
+      // 优先匹配更长关键词，支持精确匹配或「关键词 + 空格 + 参数」
+      const sortedKeywords = [...entry.keywords].sort((a, b) => b.length - a.length);
+      const matched = sortedKeywords.find((k) => cmdLower === k || cmdLower.startsWith(`${k} `) || cmdLower.startsWith(`${k}\t`));
+      if (!matched) continue;
+      const args = rawText.slice(matched.length).trim();
       try {
-        const handled = await entry.handler(payload);
+        const handled = await entry.handler({ ...payload, matchedKeyword: matched, args });
         if (handled !== false) return true;
       } catch (e) {
-        console.error(`[Command] 插件 "${entry.pluginId}" 执行指令 "${cmdLower}" 异常:`, e.message);
+        console.error(`[Command] 插件 "${entry.pluginId}" 执行指令 "${matched}" 异常:`, e.message);
         return true;
       }
     }

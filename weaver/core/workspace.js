@@ -435,12 +435,50 @@ function createWorkspaceManager({ config, groupManager, agentManager, taskRegist
 
       let finalBranch = '';
       let startPoint = '';
+      let mainRepoReleasedTo = '';
+      let syncWarning = '';
       if (cleanExisting) {
-        // 检出已有未上线功能分支到任务专属 Worktree（不能已被其他 Worktree 检出）
+        // 检出已有未上线功能分支到任务专属 Worktree
         const wtList = parseWorktreeList((await execGit(['worktree', 'list', '--porcelain'], repo.path, 15000)).stdout);
         const occupied = wtList.find((w) => w.branch === cleanExisting);
         if (occupied) {
-          throw new Error(`已有分支 ${cleanExisting} 当前已在 ${occupied.path} 检出，禁止重复检出；如属同一任务请复用原 Worktree`);
+          const isMainRepo = path.resolve(occupied.path).toLowerCase() === path.resolve(repo.path).toLowerCase();
+          if (!isMainRepo) {
+            throw new Error(`已有分支 ${cleanExisting} 当前已在其他工作区 ${occupied.path} 检出，禁止重复检出；如属同一任务请传 taskId 复用原 Worktree`);
+          }
+          // 原始仓库刚好停在该分支上：仅当工作区完全干净（忽略 .orca）时，安全将原始仓库切回 master/main 或 detached HEAD 以让出该分支
+          const st = await execGit(['status', '--porcelain'], repo.path, 15000);
+          const dirty = (st.ok ? parsePorcelainStatus(st.stdout) : [])
+            .filter((f) => !/^\s*\.orca(\/|$)/.test(f));
+          if (dirty.length) {
+            throw new Error(`已有分支 ${cleanExisting} 当前在原始仓库 (${repo.path}) 检出且存在 ${dirty.length} 个未提交改动（${dirty.slice(0, 5).join(', ')}），请先处理原仓库改动，不要擅自另开新分支`);
+          }
+          const takenByOthers = new Set(
+            wtList
+              .filter((w) => path.resolve(w.path).toLowerCase() !== path.resolve(repo.path).toLowerCase())
+              .map((w) => w.branch)
+              .filter(Boolean)
+          );
+          let switched = false;
+          for (const fallback of ['master', 'main']) {
+            if (takenByOthers.has(fallback)) continue;
+            if (await refExists(repo.path, `refs/heads/${fallback}`)) {
+              const co = await execGit(['checkout', fallback], repo.path, 20000);
+              if (co.ok) {
+                mainRepoReleasedTo = fallback;
+                switched = true;
+                break;
+              }
+            }
+          }
+          if (!switched) {
+            const co = await execGit(['checkout', '--detach', 'HEAD'], repo.path, 20000);
+            if (!co.ok) {
+              throw new Error(`原始仓库正占用分支 ${cleanExisting} 且无法安全切出: ${co.error}`);
+            }
+            mainRepoReleasedTo = 'detached HEAD';
+          }
+          console.log(`[Worktree] 原始仓库 ${repo.name} 工作区干净，已自动切至 ${mainRepoReleasedTo} 以让出 ${cleanExisting}`);
         }
         const hasLocal = await refExists(repo.path, `refs/heads/${cleanExisting}`);
         const hasRemote = hasOrigin && await refExists(repo.path, `refs/remotes/origin/${cleanExisting}`);
@@ -452,6 +490,13 @@ function createWorkspaceManager({ config, groupManager, agentManager, taskRegist
           : ['worktree', 'add', '-b', cleanExisting, '--track', wtPath, `origin/${cleanExisting}`];
         const added = await execGit(addArgs, repo.path, 60000);
         if (!added.ok) throw new Error(`检出已有分支 Worktree 失败: ${added.error}`);
+        // 若本地分支与远端同名分支同时存在，安全尝试一次 ff-only 同步最新代码（不破坏本地未推提交）
+        if (hasLocal && hasRemote) {
+          const ff = await execGit(['merge', '--ff-only', `origin/${cleanExisting}`], wtPath, 30000);
+          if (!ff.ok) {
+            syncWarning = `本地分支 ${cleanExisting} 与 origin/${cleanExisting} 存在分叉或本地未推提交，已保留本地代码未强行快进`;
+          }
+        }
         finalBranch = cleanExisting;
         startPoint = hasRemote ? `origin/${cleanExisting}` : cleanExisting;
       } else {
@@ -473,12 +518,12 @@ function createWorkspaceManager({ config, groupManager, agentManager, taskRegist
             path: wtPath,
             branch: finalBranch,
             repoPath: repo.path,
-            baseBranch: cleanExisting ? baseBranch : startPoint.replace(/^origin\//, ''),
+            baseBranch: cleanExisting ? cleanExisting : startPoint.replace(/^origin\//, ''),
             driver: 'weaver-git',
           },
         },
       });
-      return { finalBranch, startPoint, fetchWarning };
+      return { finalBranch, startPoint, fetchWarning, mainRepoReleasedTo, syncWarning };
     }, { ttlMs: 5 * 60 * 1000, waitMs, signal });
     } catch (e) {
       return { ok: false, error: e.message, taskId: task.id, repo: repo.name };
@@ -488,13 +533,14 @@ function createWorkspaceManager({ config, groupManager, agentManager, taskRegist
       return { ok: false, error: 'lock_failed', lockError: lockRes.lockError, taskId: task.id };
     }
 
-    const { finalBranch, startPoint, fetchWarning } = lockRes.value;
+    const { finalBranch, startPoint, fetchWarning, mainRepoReleasedTo, syncWarning } = lockRes.value;
     const scan = await scanRepoWorktrees(repo, baseBranch);
-    console.log(`[Worktree] 任务 ${task.id} 创建 ${repo.name} 分支=${finalBranch} 目录=${wtPath}`);
+    console.log(`[Worktree] 任务 ${task.id} ${cleanExisting ? '检出已有分支' : '创建'} ${repo.name} 分支=${finalBranch} 目录=${wtPath}`);
 
     return {
       ok: true,
       reused: false,
+      mode: cleanExisting ? 'existing_branch' : 'new_branch',
       taskCreated: created,
       taskId: task.id,
       externalId: task.externalId || '',
@@ -503,6 +549,8 @@ function createWorkspaceManager({ config, groupManager, agentManager, taskRegist
       baseRef: startPoint,
       branch: finalBranch,
       worktreePath: wtPath,
+      mainRepoReleasedTo: mainRepoReleasedTo || undefined,
+      syncWarning: syncWarning || undefined,
       fetchWarning: fetchWarning || undefined,
       otherActiveWorktrees: (scan.worktrees || []).filter((w) => path.resolve(w.path).toLowerCase() !== wtPath.toLowerCase() && (w.taskStatus === 'running' || (w.taskStatus === 'external' && w.dirtyCount > 0))),
       conflicts: scan.conflicts || [],

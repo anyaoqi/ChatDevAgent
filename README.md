@@ -145,7 +145,7 @@ cd ai-plugin && install.bat
 | 💬 **Channels** | `weaver/plugins/channels/` | `weaver-oa`（泛微 OA）、`feishu`、`dingtalk`、`wecom`、`wechat` |
 | 🤖 **Backends** | `weaver/plugins/backends/` | `openmausbot`、`openbot`、`orca` |
 | 📋 **Trackers** | `weaver/plugins/trackers/` | `adev` |
-| 🧩 **Extensions** | `weaver/plugins/extensions/` | 自定义中间件与事件扩展 |
+| 🧩 **Extensions** | `weaver/plugins/extensions/` | `autofix-patrol`（群内开关定时巡检）及自定义中间件扩展 |
 
 ---
 

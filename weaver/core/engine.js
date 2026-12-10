@@ -137,9 +137,13 @@ function createEngine({ config, storage, groupManager, agentManager, taskRegistr
       const handled = await runtimeHost.runCustomCommand(cmd, {
         channel,
         chatId,
+        chatType: msg.chatType || 'group',
+        senderId: msg.senderId || '',
+        senderName: msg.senderName || '',
         text: msg.text,
         atUsers,
         meta,
+        agent,
         reply: (replyText, opts = {}) => sendViaChannel(channel, { chatId, text: replyText, atUsers, meta, ...opts }),
       });
       if (handled) return true;
@@ -172,7 +176,7 @@ function createEngine({ config, storage, groupManager, agentManager, taskRegistr
       const pos = q.pending.length;
       const isReset = config.resetKeywords.includes(String(job.question || '').trim());
       console.log(`[排队] 通道=${job.channel} 群=${job.chatId} agent=${q.agentId} 队列第 ${pos} 位（running=${runningCount}/${config.maxParallel}）: ${job.question.slice(0, 40)}`);
-      if (config.receiptEnabled && !isReset) {
+      if (config.receiptEnabled && !isReset && !job.meta?.suppressReceipt) {
         job.queuedNoticeSent = true;
         const tip = `已收到，当前正在处理其他任务，本条已排进队列（第 ${pos} 位），处理完马上接上。`;
         if (config.pushEnabled) {
@@ -389,7 +393,7 @@ function createEngine({ config, storage, groupManager, agentManager, taskRegistr
     let receiptSent = Boolean(queuedNoticeSent);
     let receiptError = null;
     let receiptTimer = null;
-    if (config.receiptEnabled && !queuedNoticeSent) {
+    if (config.receiptEnabled && !queuedNoticeSent && !meta?.suppressReceipt) {
       receiptTimer = setTimeout(async () => {
         receiptSent = true;
         console.log(`[回执] ${config.receiptText}`);
@@ -449,13 +453,24 @@ function createEngine({ config, storage, groupManager, agentManager, taskRegistr
     }
 
     let pushed = false;
+    let suppressed = false;
     let pushError = null;
+    const silentToken = typeof meta?.silentToken === 'string' && meta.silentToken ? meta.silentToken : '';
+    const isSilentReply = Boolean(
+      answer && (
+        (silentToken && answer.includes(silentToken))
+        || (meta?.silentNoNewBug && /^巡检[：:]\s*(无新缺陷|非工作时段|上一轮仍在进行)/.test(answer))
+      )
+    );
     const useNativeQuote = Boolean(chCaps.nativeQuote && chatId && replyMsgId);
-    const needTextQuoteHeader = !useNativeQuote && Boolean(quoteSummary) && (
+    const needTextQuoteHeader = !useNativeQuote && Boolean(quoteSummary) && !meta?.suppressQuoteHeader && (
       receiptSent || queuedNoticeSent || (Date.now() - started) >= 10000 || (Array.isArray(history) && history.length > 0)
     );
 
-    if (answer && config.pushEnabled) {
+    if (answer && isSilentReply) {
+      suppressed = true;
+      console.log(`[静默] 通道=${channel} 群=${chatId} 命中静默条件，不推群聊: ${answer.slice(0, 80)}`);
+    } else if (answer && config.pushEnabled) {
       const finalPushText = needTextQuoteHeader ? `「回复：${quoteSummary}」\n────────────\n${answer}` : answer;
       try {
         await sendViaChannel(channel, {
@@ -470,7 +485,7 @@ function createEngine({ config, storage, groupManager, agentManager, taskRegistr
       } catch (e) {
         pushError = e.message;
       }
-    } else if (error && config.pushEnabled) {
+    } else if (error && config.pushEnabled && !meta?.suppressErrorPush) {
       const fallback = '⚠️ 刚才处理遇到点异常，暂时没完成，麻烦稍后再试一下或联系人工查看。';
       const finalFailText = (!useNativeQuote && quoteSummary) ? `「回复：${quoteSummary}」\n────────────\n${fallback}` : fallback;
       try {
@@ -516,7 +531,7 @@ function createEngine({ config, storage, groupManager, agentManager, taskRegistr
 
     if (runtimeHost) {
       await runtimeHost.runAfterReply({
-        channel, chatId, senderId, senderName, question, answer, error, pushed, pushError, taskId, contextTokens,
+        channel, chatId, senderId, senderName, question, answer, error, pushed, suppressed, pushError, taskId, contextTokens, meta, agent,
       });
     }
   }
@@ -621,19 +636,22 @@ function createEngine({ config, storage, groupManager, agentManager, taskRegistr
         (!question && !ref?.content) ? '纯@带历史' : storage.historyTrigger(question || '')
       ) : null;
 
-      // 先取快照再写入当前条，避免重复出现在历史中
-      const history = trigger ? storage.readHistory(channel, chatId) : [];
-      storage.rememberMessage(channel, chatId, senderName || senderId, question, okImages, okFiles);
+      const isInternal = Boolean(meta?.internalJob);
+      // 先取快照再写入当前条，避免重复出现在历史中（内部定时任务不拉历史、也不污染群聊历史）
+      const history = (!isInternal && trigger) ? storage.readHistory(channel, chatId) : [];
+      if (!isInternal) {
+        storage.rememberMessage(channel, chatId, senderName || senderId, question, okImages, okFiles);
+      }
 
       // 群聊未 @：只记历史不惊动 Agent
-      if (chatType === 'group' && config.requireMention && !mentioned) {
+      if (!isInternal && chatType === 'group' && config.requireMention && !mentioned) {
         const summary = [question, okImages.length ? `[${okImages.length}张图]` : '', okFiles.length ? `[${okFiles.length}个附件]` : ''].filter(Boolean).join(' ');
         console.log(`[历史] 通道=${channel} 群=${chatId} 记录 ${senderName || senderId}: ${summary.slice(0, 60)}`);
         return;
       }
 
-      // 触发权限白名单
-      if (!groupManager.isAllowedTriggerUser(chatId, senderId, channel)) {
+      // 触发权限白名单（内部扩展定时任务跳过发信人校验）
+      if (!isInternal && !groupManager.isAllowedTriggerUser(chatId, senderId, channel)) {
         console.log(`[权限] 忽略非白名单用户触发：通道=${channel} 群=${chatId} 发送人=${senderName || '未知'} (uid=${senderId})`);
         return;
       }
@@ -656,8 +674,8 @@ function createEngine({ config, storage, groupManager, agentManager, taskRegistr
         if (agent) console.log(`[路由] 群=${chatId} -> Agent=${agent.id}（route=${explicitAgentId || '-'} botId=${botId || '-'}）`);
       }
 
-      // 轻量群控指令（/status、/clear）：放在路由之后，确保 /clear 只影响目标 Agent
-      if (question && await handleControlCommand({ channel, chatId, text: question, atUsers, meta, agent })) {
+      // 轻量群控指令（/status、/clear 及扩展插件自定义指令）：放在路由之后，确保只影响目标 Agent
+      if (!isInternal && question && await handleControlCommand({ channel, chatId, chatType, senderId, senderName, text: question, atUsers, meta, agent })) {
         return;
       }
 
