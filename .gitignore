@@ -6,11 +6,12 @@
 *.key
 
 # 本地运行时数据与日志
-weaver/logs/
-weaver/agents.json
-weaver/groups.json
-weaver/tasks.json
-ai-plugin/mcp-config.generated.json
+core/data/
+core/logs/
+core/agents.json
+core/groups.json
+core/tasks.json
+ai/plugin/mcp-config.generated.json
 
 # 暂留运行工作区与历史归档
 openmausbot-verify/

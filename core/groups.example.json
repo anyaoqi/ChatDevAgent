@@ -1,0 +1,24 @@
+{
+  "_comment": "业务项目、本地仓库路径、Git 分支策略与群聊映射配置（复制为 groups.json 后生效，支持热重载）。",
+  "projects": {
+    "DEMO": {
+      "name": "示例业务系统",
+      "baseBranch": "master",
+      "testBranches": ["test", "dev"],
+      "modules": [],
+      "repos": [
+        { "role": "前端", "path": "D:\\Project\\DEMO\\demo-web" },
+        { "role": "后端", "path": "D:\\Project\\DEMO\\demo-server" }
+      ]
+    }
+  },
+  "groups": {
+    "1000000000000000001": {
+      "name": "示例测试群",
+      "projects": ["DEMO"],
+      "agents": [],
+      "allowedUsers": [],
+      "note": ""
+    }
+  }
+}
