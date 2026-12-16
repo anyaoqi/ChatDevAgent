@@ -1,7 +1,7 @@
 # AI Native OA 工具插件包（WorkBuddy / Claude Code / OpenCode / Codex）
 
 这是一个**零外部依赖、零 OA 密钥配置**的插件包，包含：
-- **Skills**：`oa-group-reply`（OA 群回复与看图规范）、`project-workspace-map`（项目目录映射与开发交付规范）、`dy-skill-git`（团队 Git 工作流规范）、`autofix-patrol`（可选用 · 敏捷系统自动巡检修复 Bug，仅显式点名巡检时触发）
+- **Skills**：`oa-group-reply`（OA 群回复与看图规范）、`project-workspace-map`（项目目录映射与开发交付规范）、`dy-skill-git`（团队 Git 工作流规范）、`product-workflow`（产品需求池、验收标准与敏捷系统通用任务派发）、`autofix-patrol`（可选用 · 敏捷系统自动巡检修复 Bug，仅显式点名巡检时触发）
 - **Agents**：`oa-product`（产品助手，禁写代码）、`oa-developer`（开发助手，Worktree 隔离）
 - **MCP**：`weaver-oa`（直连本机 `weaver` 服务，提供查群列表、查群历史、下载群图片、发群消息 4 个工具）
 

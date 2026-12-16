@@ -26,7 +26,7 @@ function createBackendRunner(config) {
         describe: () => '（规划中，待接入）',
         run: () => Promise.resolve({
           ok: false,
-          error: `AI 运行时插件 ${pid} 尚未接入（当前可用: openbot / orca / openmausbot）`,
+          error: `AI 运行时插件 ${pid} 尚未接入（当前可用: openbot / mira / orca / openmausbot）`,
           promptFile: null,
         }),
       });

@@ -189,6 +189,11 @@ function createStorage(config) {
     const now = Date.now();
     const list = Array.isArray(groupHistory[key]) ? groupHistory[key] : [];
     const fresh = list.filter((m) => now - Number(m.at || 0) <= config.historyMaxAgeMs);
+    // 同一条 OA 群消息会被多个机器人回调重复推送，短时间窗口内相同发送人+相同文本只记一次历史
+    const last = fresh[fresh.length - 1];
+    if (last && last.who === String(who || '未知') && last.text === String(text || '') && now - Number(last.at || 0) < 1500) {
+      return;
+    }
     const entry = { at: now, who: String(who || '未知'), text: String(text || '') };
     if (validImgs.length) {
       entry.images = validImgs.map((i) => ({ localPath: i.localPath, name: i.name || '', fileId: i.fileId || '' }));

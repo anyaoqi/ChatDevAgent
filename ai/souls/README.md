@@ -9,7 +9,7 @@
 | 层级 | 目录 | 放什么 | 怎么复用 |
 |---|---|---|---|
 | **核心人设 + 红线** | `ai/souls/product/SOUL.md`<br>`ai/souls/developer/SOUL.md`<br>`ai/souls/shared/redlines.md` | 角色身份、职责边界、禁止 build/tsc 等全机最高红线 | 作为 Agent 的 System Prompt / `soul` 常驻生效 |
-| **场景化标准 Skill** | `ai/plugin/skills/oa-group-reply/SKILL.md`<br>`ai/plugin/skills/project-workspace-map/SKILL.md`<br>`ai/plugin/skills/dy-skill-git/SKILL.md` | OA 群回复与看图规范、本机项目目录映射、团队 Git 工作流与回报模板 | 双击 `ai/plugin/install.bat` 一键同步到 `~/.agents/skills/`、`~/.workbuddy/skills/` 及 OpenBot Agent 目录；不支持 Skill 的工具通过 `build-prompts.js` 合并进完整 Prompt |
+| **场景化标准 Skill** | `ai/plugin/skills/oa-group-reply/SKILL.md`<br>`ai/plugin/skills/project-workspace-map/SKILL.md`<br>`ai/plugin/skills/dy-skill-git/SKILL.md`<br>`ai/plugin/skills/product-workflow/SKILL.md` | OA 群回复与看图规范、本机项目目录映射、团队 Git 工作流与回报模板、产品助手需求池与敏捷派发工作流 | 双击 `ai/plugin/install.bat` 一键同步到 `~/.agents/skills/`、`~/.workbuddy/skills/` 及 OpenBot Agent 目录；不支持 Skill 的工具通过 `build-prompts.js` 合并进完整 Prompt |
 | **静态知识沉淀** | `ai/memory/` | 团队约定、业务术语表、排障经验等跨工具长期知识 | 供 OpenBot / Orca / OpenMausBot / Claude Code 共享引用 |
 
 ---

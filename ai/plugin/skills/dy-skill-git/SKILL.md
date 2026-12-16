@@ -1,6 +1,6 @@
 ---
 name: frontend-git-workflow
-description: 前端团队Git工作流辅助工具（最终版）。用于分支命名、提交规范、开发流程指导、冲突解决、revert等日常Git操作。当用户提到git分支、创建分支、commit信息、提交代码、开发流程、联调、提测、revert、合并冲突时必须使用此skill。
+description: 前端团队Git工作流辅助工具（最终版）。用于分支命名、提交规范、开发流程指导、冲突解决、revert、发版到生产等Git操作。当用户提到git分支、创建分支、commit信息、提交代码、开发流程、联调、提测、revert、合并冲突，或提到发版、发线上、发生产、发布到生产、上线生产、走发版流程、跑生产流水线时必须使用此skill（发版走本skill的「场景5：发版到生产」）。
 ---
 
 # Git工作流规范
@@ -19,6 +19,7 @@ description: 前端团队Git工作流辅助工具（最终版）。用于分支�
 6. **固定分支禁止直接提交代码**：当前分支为 `master`、`test`、`dev` 时，**禁止**直接提交业务改动。这些是固定分支，必须先切换到对应的 feature/fix 功能分支提交，再按流程合并回固定分支。详见「提交前分支检查」。
 7. **默认不提交 dev 分支**：部分项目有 dev 分支、部分没有。团队一般不走 dev 环境，开发完功能或改完 bug 直接提测（合并到 test）。因此**默认流程不合并到 dev**；仅当用户明确提到 dev / 开发环境时才考虑，且需先确认 dev 分支存在。详见「关于 dev 分支」。
 8. **合并提测后必须切回原分支**：开发完合并到 test（或 dev）并推送成功后，**必须立即自动切回原功能分支（`git checkout <原分支>`）**，严禁停留在固定分支上，防止后续误在固定分支开发提交。
+9. **发版是高风险生产操作，前置条件不满足即停止**：发版到生产（发线上/发生产）前必须逐项校验「云效个人令牌已配置且有效（环境变量 `ALIBABA_CLOUD_YUNXIAO_ACCESS_TOKEN` / `ALIBABA_CLOUD_YUNXIAO_ORGANIZATION_ID`）」「具备合并 MR 与运行生产流水线权限」。任一条件不满足，**立即停止发版并说明原因，提示用户手动发版**，严禁绕过或带病执行。发版通过云效 OpenAPI（curl + `x-yunxiao-token`）完成，不依赖 aliyun CLI / RAM AccessKey。发版全流程见「场景5」。
 
 ### 核心关键节点（需要向用户确认）
 
@@ -31,6 +32,9 @@ description: 前端团队Git工作流辅助工具（最终版）。用于分支�
 | 提交分支 | 当前在固定分支（master/test/dev）时，禁止直接提交，先引导切换功能分支 |
 | dev 合并 | 用户明确要提 dev 时，先确认 dev 分支存在，无则不提交 |
 | 无法推断的信息 | 用户名、CHMS 模块、功能描述等无法可靠推断时 |
+| 发版分支与内容 | 发版前必须确认「发哪个分支、发什么内容」，信息不足时向用户确认，不猜测 |
+| 发版 MR 与合并 | 创建 MR 后、执行合并前展示 MR 信息让用户确认；权限/冲突异常时停止并提示手动发版 |
+| 生产流水线 | 触发前确认是对应仓库的生产正式环境流水线，避免误跑测试/预发流水线 |
 
 其余步骤（checkout master、pull、读 diff、推断 type 等）自动执行，不逐步追问。
 
@@ -155,15 +159,14 @@ docs: 更新安装文档
 2. **（可选）联调**：**默认跳过**。仅当项目有 dev 分支且用户明确要走开发环境时，才合并 feature 到 dev 联调（合并推送后自动切回 feature 分支）。详见「关于 dev 分支」。
 3. **测试**：开发/自测完成后合并 feature 到 test 提测（**这是默认的第一去向**），**合并推送成功后自动切回原 feature 分支**
    - 测试发现 bug → 在**对应 feature 分支**修复，修复后**再合并到 test 并切回 feature 分支**（若该项目在用 dev，则一并同步到 dev）；严禁直接改 test/dev
-4. **上线**：
-   - **先将 master 合并回自己的 feature 分支检查冲突**，如有冲突先解决并提交
-   - 再在云效提交合并申请，将 feature 合并到 master
-   - 审核发版后，通知对应测试和产品已发版
+4. **上线/发版**：走统一的「场景5：发版到生产」流程（同步 master → 创建 MR → 合并 → 跑生产流水线 → 通知结果）。
+   - 当用户说「发版 / 发线上 / 发生产」时，自动执行该流程；不满足前置条件时停止并提示手动发版。
+   - 仅当用户明确要「手动发版」时，才按旧方式：先将 master 合并回 feature 分支检查冲突，再让用户自行在云效提交合并申请；审核发版后通知测试和产品。
 
 ### Bug 修复流程
 1. **修复**：基于 master 创建 fix 分支
 2. **测试**：合并 fix 到 test（**合并推送成功后自动切回原 fix 分支**）
-3. **发版**：用户在云效手动提交合并申请，将 fix 合并到 master
+3. **发版**：默认走「场景5：发版到生产」自动发布；用户明确要手动时，才自行在云效提交合并申请，将 fix 合并到 master
 4. **（可选）同步**：若项目在用 dev 分支，将 master 合并回 dev 保持同步（完成后切回原分支）；无 dev 分支则跳过
 
 ---
@@ -425,6 +428,146 @@ git branch -a --list '*<用户名线索>*'
 
 ---
 
+## 场景5：发版到生产（高风险，通过云效 OpenAPI 自动发布）
+
+> **触发话术与前置确认（强制）**：测试或验收完成后，当用户（或在群里 @开发助手）说了「发版」「发线上」「发生产」「发布到生产」「上线生产」「走发版流程」「跑生产流水线」等发版指令时，即进入本场景。**第一步必须先和用户确认「发版分支和发版内容」，等用户明确回复确认以后，再按下方发版流程开始执行发版**（严禁未经用户确认直接合入 master 或触发生产流水线）。
+> **这是高风险生产操作**：任何前置条件不满足、任何一步报错或权限不足，都**立即停止**，说明原因，并**通知用户手动发版**，严禁绕过、猜测或强行继续。
+> 面向非技术成员：用通俗语言说明每一步「在做什么、为什么」，关键节点让用户确认，不堆命令给用户自己敲。
+
+### 实现方式：直接调用云效 OpenAPI（不依赖 aliyun CLI / RAM AccessKey）
+
+发版通过 **curl 直接请求云效 OpenAPI** 完成，使用用户自己的云效个人访问令牌鉴权（请求头 `x-yunxiao-token`），**不需要 `aliyun configure`、不需要配置阿里云 RAM AccessKey**。
+
+- 域名：`https://openapi-rdc.aliyuncs.com`
+- 鉴权头：`x-yunxiao-token: <云效个人访问令牌>`（令牌 `pt-` 开头）
+- 令牌从环境变量读取：**`ALIBABA_CLOUD_YUNXIAO_ACCESS_TOKEN`**，组织 ID 从 **`ALIBABA_CLOUD_YUNXIAO_ORGANIZATION_ID`** 读取。
+- **严禁把令牌写死在脚本、Skill 或任何文件里，禁止明文落盘**；令牌只在环境变量 / 请求头中使用。若用户使用了自定义变量名，可先映射到这两个标准变量再继续（如 `TOK="${YUNXIAO_ACCESS_TOKEN:-$ALIBABA_CLOUD_YUNXIAO_ACCESS_TOKEN}"`）。
+
+### 发版的两个硬性前置条件（缺一不可）
+
+1. **云效个人令牌已配置且有效**：环境变量 `ALIBABA_CLOUD_YUNXIAO_ACCESS_TOKEN`、`ALIBABA_CLOUD_YUNXIAO_ORGANIZATION_ID` 必须存在，且令牌能成功调用云效接口。未配置 / 令牌无效 / 接口返回 401 → 停止，提示手动发版。
+2. **具备合并 MR 与运行生产流水线的权限**：即令牌对应账号对目标仓库有合并分支权限、对生产流水线有运行权限。接口返回 403 / 无权限时，明确说明原因并回退提示手动发版。
+
+**前置检查（必须逐项执行，任一失败即停止发版）**：
+
+```bash
+# 1) 令牌与组织 ID 是否存在（空即视为未配置）
+echo "TOKEN 已配置: ${ALIBABA_CLOUD_YUNXIAO_ACCESS_TOKEN:+yes}"
+echo "ORG_ID: $ALIBABA_CLOUD_YUNXIAO_ORGANIZATION_ID"
+# 2) 实际调一次接口验证令牌有效与权限（列出仓库）
+curl -s -o /tmp/yc-precheck.json -w "HTTP %{http_code}\n" \
+  -H "x-yunxiao-token: $ALIBABA_CLOUD_YUNXIAO_ACCESS_TOKEN" \
+  "https://openapi-rdc.aliyuncs.com/oapi/v1/codeup/organizations/$ALIBABA_CLOUD_YUNXIAO_ORGANIZATION_ID/repositories?page=1&perPage=2"
+```
+
+- 环境变量为空 → **停止**：提示「未检测到云效令牌环境变量 `ALIBABA_CLOUD_YUNXIAO_ACCESS_TOKEN` / `ALIBABA_CLOUD_YUNXIAO_ORGANIZATION_ID`，请先配置后发版；本次请手动发版」。
+- 返回 **401**（令牌无效/过期）→ **停止**：提示「云效令牌无效或已过期，请更新令牌后发版；本次请手动发版」。
+- 返回 **403**（无权限）→ **停止**：提示「当前令牌无云效访问权限，请确认账号权限；本次请手动发版」。
+- 网络错误 / 非 200 → **停止**：说明原因，提示手动发版。
+- 检查通过后，把令牌、组织 ID 记为 shell 变量备用（后续所有请求复用，避免重复引用长变量）：
+  ```bash
+  TOK="$ALIBABA_CLOUD_YUNXIAO_ACCESS_TOKEN"
+  ORG="$ALIBABA_CLOUD_YUNXIAO_ORGANIZATION_ID"
+  API="https://openapi-rdc.aliyuncs.com/oapi/v1"
+  ```
+
+### 确定「对应仓库 / 对应分支 / 生产流水线」
+
+信息不足时**向用户确认，不猜测**：
+
+- **发版分支与内容**：默认取用户当前所在功能分支（`feature/*` 或 `fix/*`），展示分支名与近期提交（`git log`）让用户确认「发哪个分支、发什么内容」。当前在 `master`/`test`/`dev` 等固定分支上时，必须询问要发哪个功能分支，不能拿固定分支发版。
+- **目标仓库**：由当前目录 `git remote -v` 的云效地址解析仓库 ID（如 `.../<orgId>/<group>/retail-admin-ui.git` 对应仓库 `retail-admin-ui`）；解析不出或有多个候选时，用下列接口列出仓库并让用户确认，记录仓库 `id`：
+  ```bash
+  curl -s -H "x-yunxiao-token: $TOK" "$API/codeup/organizations/$ORG/repositories?page=1&perPage=100"
+  # 返回数组，每项含 id、name、httpUrlToRepo、pathWithNamespace；按仓库名匹配
+  ```
+- **生产流水线**：用下列接口列出流水线，**必须让用户确认是「生产/正式环境」流水线**（按 `pipelineName` 含「生产 / prod / 正式 / online」识别），严禁误跑测试/预发流水线。记录其 `pipelineId`：
+  ```bash
+  curl -s -H "x-yunxiao-token: $TOK" "$API/flow/organizations/$ORG/pipelines?page=1&perPage=30"
+  # 返回数组，每项含 pipelineId、pipelineName
+  ```
+  > 实测参考：组织下有 `Retail-Web-正式环境`、`Retail-uniapp-正式环境`、`Marketing-Admin-UI-正式环境`、`Marketing-Cloud-正式环境`、`Retail-Mall-Web-正式环境` 等正式环境流水线；部分流水线令牌无查看/运行权限（接口会返回 403），触发前以实际接口返回为准。
+
+### 发版六步流程
+
+**第 1 步：确定发版分支和内容（关键节点，需确认）**
+- 确认发版分支（功能分支）、目标分支固定为 `master`、本次发版包含的提交内容。
+- 展示给用户确认后再进入下一步。
+
+**第 2 步：将 master 最新代码同步到发版分支（防冲突）**
+```bash
+git checkout <发版分支>
+git pull origin <发版分支>
+git fetch origin master
+git merge origin/master
+```
+- 无冲突 → 推送：`git push origin <发版分支>`，继续下一步。
+- **有冲突** → 沿用「冲突处理」规则：**先分析规划 → 展示方案 → 用户确认 → 再解决并提交推送**，严禁擅自解决。解决后 `git push origin <发版分支>`。
+- 若用户对同步 master 有顾虑（如发版分支含未评审改动），先说明并确认是否继续，不强行合并。
+
+**第 3 步：在云效创建 MR（发版分支 → master）**
+```bash
+curl -s -X POST -H "x-yunxiao-token: $TOK" -H "Content-Type: application/json" \
+  "$API/codeup/organizations/$ORG/repositories/<仓库ID>/changeRequests" \
+  -d '{"sourceBranch":"<发版分支>","targetBranch":"master","sourceProjectId":<仓库ID>,"targetProjectId":<仓库ID>,"title":"发版：<简要内容> <分支名> -> master","description":"自动发版"}'
+```
+- 请求体字段（已通过云效 OpenAPI 核实）：`sourceBranch`、`targetBranch`、`sourceProjectId`、`targetProjectId`、`title`、`description`。
+- 成功后从返回 JSON 取 `localId`（MR 在仓库内序号，后续步骤要用）；记录 `detailUrl` 便于展示给用户。
+- **检查冲突**：创建后用仓库级 MR 详情接口查询，`hasConflict` 字段直接标明是否有冲突：
+  ```bash
+  curl -s -H "x-yunxiao-token: $TOK" \
+    "$API/codeup/organizations/$ORG/repositories/<仓库ID>/changeRequests/<localId>"
+  # 返回含 hasConflict、state、sourceBranch、targetBranch、detailUrl 等
+  # 也可看组织级列表：GET $API/codeup/organizations/$ORG/changeRequests?page=1（含各 MR 的 hasConflict）
+  ```
+- 若 `hasConflict=true` 或返回「有冲突 / 不可合并」→ 回到第 2 步解决冲突、推送更新发版分支（云效 MR 会随源分支更新），再次检查，直到无冲突。
+- 创建 MR 报 403（无权限）→ **停止**：说明「当前令牌无创建 MR 权限，请手动发版」。
+
+**第 4 步：在云效 MR 中通过合并申请（合并到 master）**
+- 关键节点：向用户展示 MR（`localId`、`detailUrl`、源→目标分支、冲突检查结果），**确认后执行合并**：
+  ```bash
+  curl -s -X POST -H "x-yunxiao-token: $TOK" -H "Content-Type: application/json" \
+    "$API/codeup/organizations/$ORG/repositories/<仓库ID>/changeRequests/<localId>/merge" \
+    -d '{"mergeType":"no-fast-forward","mergeMessage":"发版合并：<发版分支> -> master"}'
+  ```
+- 请求体字段（已核实）：`mergeType`（`no-fast-forward` 保留发版合并记录；团队有约定按约定，不确定时向用户确认）、`mergeMessage`。
+- 合并失败（403 无权限 / 409 冲突 / 受保护分支限制）→ **停止**：说明具体失败原因，提示用户到云效网页手动通过 MR 或手动发版。
+- 合并成功后，可 `git fetch origin master && git log origin/master -1 --oneline` 本地确认 master 已更新。
+
+**第 5 步：运行对应仓库的生产正式环境流水线**
+- 触发前再次确认 `pipelineId` 属于**生产/正式环境**（见上方「确定生产流水线」），关键节点确认后执行：
+  ```bash
+  curl -s -X POST -H "x-yunxiao-token: $TOK" -H "Content-Type: application/json" \
+    "$API/flow/organizations/$ORG/pipelines/<生产流水线ID>/runs" -d '{}'
+  ```
+- 返回 JSON 中取 `pipelineRunId`，记录备用。
+- 若流水线需要指定分支/变量，在 `-d` 的 JSON 里按流水线参数传入（如 `{"branchModeBranchs":...}`、`{"envs":...}`），不确定时向用户确认，不擅自猜测参数。
+- 触发报 403（无权限）/ 404（流水线不存在）→ **停止**：说明原因，提示用户手动运行生产流水线或手动发版。
+
+**第 6 步：轮询流水线状态，结束通知（成功/失败都要通知）**
+```bash
+curl -s -H "x-yunxiao-token: $TOK" \
+  "$API/flow/organizations/$ORG/pipelines/<流水线ID>/runs/<pipelineRunId>"
+# 也可列出历史：GET $API/flow/organizations/$ORG/pipelines/<流水线ID>/runs?page=1&perPage=5
+```
+- 返回 JSON 的 `status` 字段判断（已实测取值）：
+  - `RUNNING` / `WAITING` → 仍在进行，继续等待轮询；
+  - `SUCCESS` → 成功；
+  - `FAIL` / `CANCELED` → 失败 / 取消。
+- 轮询间隔建议 30~60 秒一次，避免频繁调用；超时（如超过约定时长仍 RUNNING）时停止并通知用户「流水线仍在运行，请到云效查看」，不谎报成功。
+- **流水线完全成功后**：通知用户「发版成功：已合并 <发版分支> 到 master，生产流水线 <ID> 运行成功」，并通知对应测试和产品已发版。
+- **流水线失败/取消**：**必须通知**用户「发版失败：生产流水线 <ID> 状态 <状态>，请到云效查看日志排查」，说明可重试或手动处理，不得隐瞒。
+
+### 发版过程中的停止与回退原则（贯穿全程）
+
+- 前置条件不满足（令牌未配置/无效、无合并权限、无流水线权限）→ 立即停止 + 说明原因 + 提示手动发版。
+- 任一接口返回 401/403/404/5xx 或网络错误 → 停止在当前步骤，说明失败原因，提示用户手动完成剩余步骤或手动发版。
+- 冲突处理一律「先分析规划 → 用户确认 → 再执行」，不擅自解决、不擅自推送。
+- 不确定的仓库/分支/流水线信息一律问用户，不猜测、不拿测试/预发流水线冒充生产。
+- 通知用户时面向全员用通俗中文，**不暴露令牌、密钥、内网地址等敏感信息**（curl 命令与日志里不得打印令牌明文）。
+
+---
+
 ## 关于 dev 分支（重要）
 
 团队部分项目有 dev 分支、部分没有。**一般不走 dev 环境**，开发完功能或改完 bug **直接提测（合并到 test）**。
@@ -507,6 +650,10 @@ git push origin test
 | 合并到 test（或 dev）有冲突 | 见「冲突处理」：先分析规划 → 用户确认 → 再解决并推送，完成后切回原分支 |
 | 当前在固定分支（master/test/dev）想提交 | 见「提交前分支检查」：禁止直接提交，引导切到功能分支 |
 | 用户要提交到 dev / 开发环境 | 见「关于 dev 分支」：先查 dev 是否存在，无则不提交 |
+| 用户说「发版/发线上/发生产/上线生产」 | 见「场景5：发版到生产」：先查前置条件，满足后按六步流程自动发版 |
+| 发版前置条件不满足（令牌未配置/无效、无权限） | 见「场景5」：立即停止，说明原因，提示用户手动发版 |
+| 发版时 master 同步或 MR 有冲突 | 见「冲突处理」：先分析规划 → 用户确认 → 再解决推送，不擅自处理 |
+| 发版流水线失败/仍在运行 | 见「场景5」第 6 步：如实通知用户，不谎报成功 |
 | 无法可靠推断用户名/模块/功能名 | 向用户提问，给出选项，不擅自决定 |
 
 ---
@@ -526,3 +673,7 @@ git push origin test
 - **默认不走 dev**：默认合并到 test 提测；仅用户明确提 dev/开发环境时才考虑，且需先确认 dev 分支存在，无则不提交
 - **面向全员**：使用者可能是产品/测试等非技术人员，用通俗语言引导，必要时代为执行命令
 - **流程顺序（默认）**：feature/fix 开发 → test 提测 → master 上线（dev 联调为可选环节）
+- **发版到生产**：用户说「发版/发线上/发生产」→ 走「场景5」；通过云效 OpenAPI（curl + 环境变量令牌 `ALIBABA_CLOUD_YUNXIAO_ACCESS_TOKEN` / `ALIBABA_CLOUD_YUNXIAO_ORGANIZATION_ID`）发布，不依赖 aliyun CLI / RAM AccessKey；先查令牌有效性与合并/流水线权限，任一不满足即停止并提示手动发版
+- **发版冲突**：master 同步到发版分支、或云效 MR 有冲突时，沿用「分析规划 → 用户确认 → 再执行」，不擅自解决推送
+- **生产流水线**：触发前必须确认是对应仓库的生产正式环境流水线，触发后轮询到完全结束，成功/失败都要如实通知
+- **发版通知**：成功后通知测试和产品已发版；失败/卡住也如实告知，不隐瞒、不谎报成功

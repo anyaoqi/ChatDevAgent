@@ -382,6 +382,249 @@ async function cmdTask(sub, rest) {
   }
 }
 
+async function cmdReq(sub, rest) {
+  const { createProductStore } = require('./src/product');
+  const store = createProductStore(config);
+  const { pos, flags, one } = parseFlags(rest);
+
+  function listArg(name) {
+    const v = flags[name];
+    if (v === undefined) return undefined;
+    return Array.isArray(v) ? v : [v];
+  }
+
+  if (!sub || sub === 'help' || sub === '--help' || sub === '-h') {
+    console.log('产品需求池 CLI（产品助手工作流）');
+    console.log('用法:');
+    console.log('  node core/cli.js req list [--open] [--status draft|clarifying|ready|dispatched|closed] [--project OORS] [--keyword x] [--json]');
+    console.log('  node core/cli.js req show <需求ID> [--json]');
+    console.log('  node core/cli.js req create --title "标题" [--project OORS] [--type REQUIREMENT|BUG] [--priority NORMAL]');
+    console.log('        [--description "背景/描述"] [--criteria "验收标准1" --criteria "验收标准2"] [--owner "负责人"]');
+    console.log('        [--chat <群ID>] [--chat-name "群名"] [--sender-name "发送人"] [--source OA] [--status draft|clarifying|ready]');
+    console.log('  node core/cli.js req find [--title "标题"] [--project OORS] [--keyword "关键词"] [--json]   查重相似需求');
+    console.log('  node core/cli.js req update <需求ID> [--title ...] [--description ...] [--project ...] [--owner ...] [--priority ...]');
+    console.log('        [--status ...] [--add-criteria "..." ...] [--set-criteria "..." ...] [--note "..."]');
+    console.log('  node core/cli.js req dispatch <需求ID> [--tracker adev] [--task-type 其他] [--assignee-id 15]  创建敏捷系统通用任务（generic-tasks）并回写外部 ID');
+    console.log('  node core/cli.js req close <需求ID> [--reason "..."]');
+    return;
+  }
+
+  const asJson = Boolean(flags.json) || Boolean(flags.json === true);
+  const out = (obj) => {
+    if (asJson) { printJson(obj); return; }
+    if (obj.ok === false) { console.error(obj.error || '操作失败'); return; }
+    if (obj.items) {
+      if (!obj.items.length) { console.log('需求池为空（或没有匹配的需求）。'); return; }
+      for (const it of obj.items) {
+        const ext = it.externalCode || it.externalId ? ` -> ${it.externalSystem || 'adev'} ${it.externalCode || it.externalId}` : '';
+        const crit = (it.acceptanceCriteria || []).length;
+        console.log(`${it.id} [${it.status}] ${it.title}${it.project ? ` (${it.project})` : ''} r${it.revision || 1} 标准${crit}条${ext}`);
+      }
+      return;
+    }
+    if (obj.item) {
+      console.log(store.summarize(obj.item));
+      if (obj.similar && obj.similar.length) {
+        console.log('\n可能重复/关联的需求：');
+        for (const s of obj.similar) {
+          const it = s.item || s;
+          console.log(`  · ${it.id} ${it.title} (${it.status}, 相似度 ${s.score ?? '-'})`);
+        }
+      }
+      return;
+    }
+    if (obj.message) console.log(obj.message);
+  };
+
+  if (sub === 'list' || sub === 'ls') {
+    const items = store.list({
+      open: Boolean(flags.open),
+      status: one('status') || '',
+      project: one('project') || '',
+      keyword: one('keyword') || '',
+      limit: Number(one('limit') || 0),
+    });
+    out({ ok: true, items });
+    return;
+  }
+
+  if (sub === 'show') {
+    const item = store.get(pos[0] || one('id') || '');
+    if (!item) { out({ ok: false, error: `未找到需求: ${pos[0] || one('id') || ''}` }); process.exitCode = 1; return; }
+    out({ ok: true, item });
+    return;
+  }
+
+  if (sub === 'find') {
+    const similar = store.findSimilar({
+      title: one('title') || '',
+      project: one('project') || '',
+      keyword: one('keyword') || one('description') || '',
+    }, { limit: Number(one('limit') || 5) });
+    if (asJson) printJson({ ok: true, similar });
+    else {
+      if (!similar.length) console.log('未找到相似需求。');
+      else for (const s of similar) console.log(`${s.item.id} ${s.item.title} [${s.item.status}] (${s.item.project || '-'}) 相似度 ${s.score}`);
+    }
+    return;
+  }
+
+  if (sub === 'create' || sub === 'new') {
+    let payload = {};
+    if (one('data')) {
+      try { payload = JSON.parse(one('data')); } catch { out({ ok: false, error: '--data 必须是合法 JSON' }); process.exitCode = 1; return; }
+    }
+    const criteria = [
+      ...(payload.acceptanceCriteria || payload.criteria || []),
+      ...(listArg('criteria') || []),
+      ...(listArg('acceptance-criteria') || []),
+    ];
+    const input = {
+      ...payload,
+      title: one('title') || payload.title,
+      project: one('project') || payload.project,
+      type: one('type') || payload.type,
+      priority: one('priority') || payload.priority,
+      description: one('description') || one('desc') || payload.description,
+      criteria,
+      owner: one('owner') || one('assignee') || payload.owner,
+      status: one('status') || payload.status,
+      channel: one('channel') || payload.channel || 'weaver-oa',
+      chatId: one('chat') || one('chat-id') || payload.chatId,
+      chatName: one('chat-name') || payload.chatName,
+      senderId: one('sender-id') || payload.senderId,
+      senderName: one('sender-name') || payload.senderName,
+      message: one('message') || payload.message,
+      note: one('note') || payload.note,
+      relatedTaskId: one('related-task') || payload.relatedTaskId,
+    };
+    try {
+      const item = store.create(input);
+      const similar = store.findSimilar({ title: item.title, project: item.project, keyword: item.description });
+      out({
+        ok: true,
+        item,
+        similar: similar.filter((s) => s.item.id !== item.id),
+        message: `已创建需求 ${item.id}：${item.title}（${item.status}，验收标准 ${item.acceptanceCriteria.length} 条）`,
+      });
+    } catch (e) {
+      out({ ok: false, error: e.message });
+      process.exitCode = 1;
+    }
+    return;
+  }
+
+  if (sub === 'update' || sub === 'edit') {
+    const id = pos[0] || one('id');
+    if (!id) { out({ ok: false, error: '缺少需求ID' }); process.exitCode = 1; return; }
+    const patch = {};
+    for (const k of ['title', 'description', 'project', 'owner', 'priority', 'status', 'note', 'related-task']) {
+      const v = one(k);
+      if (v !== undefined) patch[k === 'related-task' ? 'relatedTaskId' : k] = v;
+    }
+    if (one('desc') !== undefined && patch.description === undefined) patch.description = one('desc');
+    if (one('assignee') !== undefined && patch.owner === undefined) patch.owner = one('assignee');
+    const add = [...(listArg('add-criteria') || []), ...(listArg('criteria') || [])];
+    if (add.length) patch.addCriteria = add;
+    if (listArg('set-criteria')) patch.setCriteria = listArg('set-criteria');
+    if (listArg('remove-criteria')) patch.removeCriteria = listArg('remove-criteria');
+    try {
+      const item = store.update(id, patch);
+      out({ ok: true, item, message: `已更新需求 ${item.id}（r${item.revision || 1}，状态 ${item.status}）` });
+    } catch (e) {
+      out({ ok: false, error: e.message });
+      process.exitCode = 1;
+    }
+    return;
+  }
+
+  if (sub === 'close') {
+    const id = pos[0] || one('id');
+    if (!id) { out({ ok: false, error: '缺少需求ID' }); process.exitCode = 1; return; }
+    try {
+      const item = store.close(id, one('reason') || one('note') || '');
+      out({ ok: true, item, message: `已关闭需求 ${item.id}` });
+    } catch (e) {
+      out({ ok: false, error: e.message });
+      process.exitCode = 1;
+    }
+    return;
+  }
+
+  if (sub === 'dispatch') {
+    const id = pos[0] || one('id');
+    if (!id) { out({ ok: false, error: '缺少需求ID' }); process.exitCode = 1; return; }
+    const item = store.get(id);
+    if (!item) { out({ ok: false, error: `未找到需求: ${id}` }); process.exitCode = 1; return; }
+    if (item.status === 'dispatched' && item.externalId) {
+      out({ ok: true, item, message: `需求 ${item.id} 已派发过：${item.externalSystem || 'adev'} ${item.externalCode || item.externalId}` });
+      return;
+    }
+    if (!Array.isArray(item.acceptanceCriteria) || !item.acceptanceCriteria.length) {
+      out({ ok: false, error: `需求 ${item.id} 缺少验收标准，请先用 req update ${item.id} --add-criteria "..." 补齐` });
+      process.exitCode = 1;
+      return;
+    }
+    const trackerId = one('tracker') || 'adev';
+    let tracker = null;
+    try {
+      const { createTrackerRegistry } = require('./plugins/trackers');
+      const reg = createTrackerRegistry(config);
+      reg.loadEnabled();
+      tracker = reg.get(trackerId);
+    } catch { /* 未启用时直接使用内置 adev 实例 */ }
+    if (!tracker && trackerId === 'adev') {
+      tracker = require('./plugins/trackers/adev').create(config);
+    }
+    if (!tracker || typeof tracker.createRequirement !== 'function') {
+      out({ ok: false, error: `任务系统插件 ${trackerId} 不支持创建需求` });
+      process.exitCode = 1;
+      return;
+    }
+    let res;
+    try {
+      res = await tracker.createRequirement({
+        title: item.title,
+        project: one('project') || item.project,
+        description: item.description,
+        type: item.type,
+        priority: item.priority,
+        acceptanceCriteria: item.acceptanceCriteria,
+        taskType: one('task-type') || '其他',
+        subdomain: one('subdomain') || '',
+        plannedStart: one('planned-start') || '',
+        plannedEnd: one('planned-end') || '',
+        storyPoints: one('story-points') !== undefined ? Number(one('story-points')) : 1,
+        assigneeId: one('assignee-id') !== undefined ? one('assignee-id') : undefined,
+      });
+    } catch (e) {
+      res = { ok: false, error: e.message };
+    }
+    if (!res || !res.ok) {
+      out({ ok: false, error: `派发失败: ${res?.error || '未知错误'}` });
+      process.exitCode = 1;
+      return;
+    }
+    const extRef = res.id ? `#${res.id}` : (res.code || '已创建');
+    const updated = store.markDispatched(item.id, {
+      externalSystem: trackerId,
+      externalId: res.id || '',
+      externalCode: res.code || '',
+      note: `已派发到 ${trackerId}（通用任务）: ${extRef}`,
+    });
+    out({
+      ok: true,
+      item: updated,
+      external: { system: trackerId, id: res.id || '', code: res.code || '', stdout: res.stdout || '' },
+      message: `已派发需求 ${updated.id} 到 ${trackerId}（通用任务 ${extRef}）`,
+    });
+    return;
+  }
+
+  out({ ok: false, error: `未知 req 子命令: ${sub}（运行 node core/cli.js req help 查看用法）` });
+  process.exitCode = 2;
+}
+
 async function main() {
   const [cmd, arg] = process.argv.slice(2);
   switch (cmd) {
@@ -404,6 +647,9 @@ async function main() {
     case 'task':
       await cmdTask(arg, process.argv.slice(4));
       break;
+    case 'req':
+      await cmdReq(arg, process.argv.slice(4));
+      break;
     case 'wt':
       await cmdWt(arg, process.argv.slice(4));
       break;
@@ -419,6 +665,7 @@ async function main() {
       console.log('  node core/cli.js login <channel>   执行通道插件登录向导（如 wechat）');
       console.log('  node core/cli.js lock acquire|renew|release|list ...    仓库锁（短轮询无超时）');
       console.log('  node core/cli.js task list|update|files|done|abandon    任务登记表');
+      console.log('  node core/cli.js req list|show|find|create|update|dispatch|close  产品需求池（产品助手工作流）');
       console.log('  node core/cli.js wt open|register|check|merge-test|close|gc 托管 Worktree、冲突检测与自动回收');
       console.log('  node core/cli.js gc [--apply] [--repo <name>]           预览(默认)或立即回收闲置安全 Worktree');
   }

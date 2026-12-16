@@ -4,6 +4,41 @@ const { appendJsonl, plainify, buildQuoteSummary } = require('./utils');
 const STATUS_KEYWORDS = ['/status', '当前状态', '状态'];
 const CLEAR_KEYWORDS = ['/clear', '取消排队', '清空队列'];
 
+function isProductAgentConfig(agent) {
+  return Boolean(agent && (agent.role === 'product' || /(^|[-_])product([-_]|$)/i.test(String(agent.id || ''))));
+}
+
+// 产品助手面向客户群：只保留给客户的简明纯文本，过滤内部字段行并做长度保护。
+// 注意：只处理最终发到群里的文本，后台任务/Mira 内部输出不受此限制。
+function formatProductReply(raw, maxChars = 200) {
+  let text = plainify(String(raw || ''));
+  const internalLine = /^(来源|发送人|原话|所属项目|需查清|待办|分析|思考过程|核查范围|内部备注|任务说明)[：:]|^👤\s|^\[OA(?:群|私聊)消息\]|^\[所属项目\]|^\[最近群聊\]/;
+  // 保留空行作为段落边界，仅过滤内部字段行
+  const kept = [];
+  for (const rawLine of text.split('\n')) {
+    const line = rawLine.trim();
+    if (!line) {
+      if (kept.length && kept[kept.length - 1] !== '') kept.push('');
+      continue;
+    }
+    if (internalLine.test(line)) continue;
+    kept.push(line);
+  }
+  text = kept.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+  // 有分段时优先只保留第一段（通常是给客户的结论摘要，后续长技术细节不发群）
+  const paragraphs = text.split(/\n\s*\n+/).map((s) => s.replace(/\s+/g, ' ').trim()).filter(Boolean);
+  if (paragraphs.length) text = paragraphs[0];
+  else text = text.replace(/\s+/g, ' ').trim();
+  if (text.length <= maxChars) return text;
+  const slice = text.slice(0, maxChars);
+  let cut = -1;
+  for (const ch of ['。', '！', '？', '!', '?', '；', ';']) {
+    cut = Math.max(cut, slice.lastIndexOf(ch));
+  }
+  if (cut >= Math.floor(maxChars * 0.4)) return slice.slice(0, cut + 1);
+  return `${slice.replace(/[，,、\s]+$/, '')}…`;
+}
+
 function createEngine({ config, storage, groupManager, agentManager, taskRegistry, lockManager, promptBuilder, backendRunner, channelRegistry, runtimeHost }) {
   // 按「Agent × 群」维护独立队列：
   // - 同一群 + 同一 Agent：严格串行（不打乱同一条会话线程）
@@ -332,6 +367,7 @@ function createEngine({ config, storage, groupManager, agentManager, taskRegistr
       replyMsgId = '',
       meta = {},
       agent = null,
+      delegate = null,
     } = job;
 
     // 会话按「群 × Agent」隔离：同一群里不同开发 Agent 各用各的会话，避免上下文串线
@@ -381,15 +417,17 @@ function createEngine({ config, storage, groupManager, agentManager, taskRegistr
       images,
       files,
       ref,
+      delegate,
     });
-    // 注入托管 Worktree 上下文（仅展示已有任务与托管命令，不为空问答创建脏任务）
-    if (taskRegistry) {
-      const groupCtx = groupManager.resolveGroupContext(chatId, channel);
+    const groupCtx = groupManager.resolveGroupContext(chatId, channel);
+    // 注入托管 Worktree 上下文（仅开发类 Agent 需要；产品助手等不涉及代码修改的角色不注入，避免干扰回复）
+    const isProductAgent = isProductAgentConfig(agent);
+    if (taskRegistry && !isProductAgent) {
       promptText += buildTaskBlock({ agent, channel, chatId, question, ref, groupCtx });
     }
     if (runtimeHost) {
       promptText = await runtimeHost.runBeforePrompt(promptText, {
-        channel, chatId, senderId, senderName, question, history, images, files, ref,
+        channel, chatId, chatType, senderId, senderName, question, history, images, files, ref, agent, groupCtx, delegate,
       });
     }
 
@@ -414,16 +452,56 @@ function createEngine({ config, storage, groupManager, agentManager, taskRegistr
     let reused = Boolean(existing);
     const runCtx = {
       channel,
+      channelName,
+      chatType,
       chatId,
+      groupName: groupCtx?.groupName || '',
+      senderId,
+      senderName,
       agent,
       claimedSessionIds: storage.claimedSessionIds(channel, sessionChatId),
       reserveSession: (sid) => (typeof storage.reserveSession === 'function' ? storage.reserveSession(channel, sessionChatId, sid) : true),
       releaseSession: (sid) => { if (typeof storage.releaseSession === 'function') storage.releaseSession(sid, channel, sessionChatId); },
+      // Mira 助手先回接单话术、后完成后台任务时，由适配器异步回传明确标注的对外回复。
+      onBackgroundReply: async (background) => {
+        const backgroundAnswer = isProductAgent
+          ? formatProductReply(background.text || '', config.productReplyMaxChars || 200)
+          : (chCaps.markdown ? String(background.text || '').trim() : plainify(background.text || ''));
+        if (!backgroundAnswer) return;
+        let backgroundPushed = false;
+        let backgroundPushError = null;
+        try {
+          if (config.pushEnabled) {
+            await sendViaChannel(channel, {
+              chatId,
+              text: backgroundAnswer,
+              atUsers,
+              replyMsgId,
+              markdown: Boolean(chCaps.markdown),
+              meta: { ...meta, suppressReceipt: true },
+            });
+            backgroundPushed = true;
+          }
+        } catch (e) {
+          backgroundPushError = e.message;
+          console.log(`[后台结果回推失败] 通道=${channel} 群=${chatId} ${e.message}`);
+        }
+        appendJsonl(config.replyLog, {
+          time: new Date().toISOString(),
+          channel, scid: chatId, from: senderId, question,
+          answer: backgroundAnswer, state: 'background-done', taskId: background.taskId || null,
+          agentError: null, pushed: backgroundPushed, pushError: backgroundPushError,
+          pushEnabled: config.pushEnabled, promptFile: background.promptFile || null,
+          receiptSent: false, receiptError: null,
+        });
+        console.log(`[后台回答] ${backgroundAnswer}`);
+        console.log(`[后台已回推] ${backgroundPushed}${backgroundPushError ? ` (${backgroundPushError})` : ''}`);
+      },
     };
     let r = await backendRunner.runAgent(promptText, existing, images, runCtx);
 
-    // 复用旧会话失败时退回新会话重试一次
-    if (existing && (!r.ok || !r.text)) {
+    // 复用旧会话失败时退回新会话重试一次（刻意静默的后台结果不重试）
+    if (existing && (!r.ok || (!r.text && !r.silent))) {
       console.log(`[会话] 通道=${channel} 群=${chatId} 复用 ${existing} 失败，退回新会话重试`);
       storage.forgetSession(channel, sessionChatId);
       r = await backendRunner.runAgent(promptText, null, images, runCtx);
@@ -437,14 +515,25 @@ function createEngine({ config, storage, groupManager, agentManager, taskRegistr
     let state = null;
     let taskId = null;
     let contextTokens = null;
+    let runnerSilent = false;
 
     if (!r.ok) {
       error = r.error;
+    } else if (r.silent) {
+      runnerSilent = true;
+      state = r.state || 'silent';
+      taskId = r.taskId || null;
+      contextTokens = r.contextTokens ?? null;
+      if (taskId) storage.rememberSession(channel, sessionChatId, taskId);
     } else {
       state = r.state || null;
       taskId = r.taskId || null;
       contextTokens = r.contextTokens ?? null;
-      answer = chCaps.markdown ? String(r.text || '').trim() : plainify(r.text || '');
+      if (isProductAgent) {
+        answer = formatProductReply(r.text || '', config.productReplyMaxChars || 200);
+      } else {
+        answer = chCaps.markdown ? String(r.text || '').trim() : plainify(r.text || '');
+      }
       if (!answer) {
         error = `Agent 未给出可回推文本（state=${state}）`;
       } else {
@@ -457,7 +546,7 @@ function createEngine({ config, storage, groupManager, agentManager, taskRegistr
     }
 
     let pushed = false;
-    let suppressed = false;
+    let suppressed = runnerSilent;
     let pushError = null;
     const silentToken = typeof meta?.silentToken === 'string' && meta.silentToken ? meta.silentToken : '';
     let silentPatternHit = false;
@@ -468,16 +557,16 @@ function createEngine({ config, storage, groupManager, agentManager, taskRegistr
       } catch { /* 忽略非法正则 */ }
     }
     const isSilentReply = Boolean(
-      answer && ((silentToken && answer.includes(silentToken)) || silentPatternHit)
+      runnerSilent || (answer && ((silentToken && answer.includes(silentToken)) || silentPatternHit))
     );
     const useNativeQuote = Boolean(chCaps.nativeQuote && chatId && replyMsgId);
     const needTextQuoteHeader = !useNativeQuote && Boolean(quoteSummary) && !meta?.suppressQuoteHeader && (
       receiptSent || queuedNoticeSent || (Date.now() - started) >= 10000 || (Array.isArray(history) && history.length > 0)
     );
 
-    if (answer && isSilentReply) {
+    if (isSilentReply) {
       suppressed = true;
-      console.log(`[静默] 通道=${channel} 群=${chatId} 命中静默条件，不推群聊: ${answer.slice(0, 80)}`);
+      console.log(`[静默] 通道=${channel} 群=${chatId} 命中静默条件，不推群聊${answer ? `: ${answer.slice(0, 80)}` : ''}`);
     } else if (answer && config.pushEnabled) {
       const finalPushText = needTextQuoteHeader ? `「回复：${quoteSummary}」\n────────────\n${answer}` : answer;
       try {
@@ -568,6 +657,7 @@ function createEngine({ config, storage, groupManager, agentManager, taskRegistr
     const rawFiles = Array.isArray(msg.files) ? msg.files : [];
     const ref = msg.ref || null;
     const mentioned = chatType === 'private' ? true : Boolean(msg.mentioned);
+    const mentionedUsers = Array.isArray(msg.mentionedUsers) ? msg.mentionedUsers : [];
     const atUsers = Array.isArray(msg.atUsers) ? msg.atUsers : [];
     const meta = msg.meta || {};
     const explicitAgentId = String(msg.agentId || '');
@@ -640,7 +730,35 @@ function createEngine({ config, storage, groupManager, agentManager, taskRegistr
           )
         )
       );
-      const trigger = mentioned ? (
+
+      const groupCtx = groupManager.resolveGroupContext(chatId, channel);
+      // 两套独立规则：
+      // 1) 直接 @机器人：沿用 isAllowedTriggerUser（群级 allowedUsers / 全局 ALLOWED_TRIGGER_USERS）
+      // 2) @被代答人员：匹配本群 delegates 规则，并按规则自己的 allowedTriggerUsers 独立鉴权
+      const delegateMatches = (!mentioned && chatType === 'group')
+        ? groupManager.matchDelegates(chatId, channel, mentionedUsers)
+        : [];
+      let preResolvedAgent = null;
+      let delegate = null;
+      if (delegateMatches.length) {
+        // 只有命中代答对象时才提前解析当前回调对应的 Agent，用于选出属于它的代答规则
+        if (agentManager) {
+          const pre = agentManager.resolveAgent({
+            agentId: explicitAgentId,
+            botId,
+            botName,
+            allowedAgentIds: groupCtx?.agents,
+          });
+          if (pre.ok) preResolvedAgent = pre.agent;
+        }
+        delegate = delegateMatches.find((d) => !d.agentId || (preResolvedAgent && d.agentId === preResolvedAgent.id)) || null;
+      }
+      const delegateAllowed = delegate
+        ? groupManager.isDelegateTriggerAllowed(chatId, senderId, channel, delegate)
+        : false;
+      const delegateTriggered = Boolean(delegate && delegateAllowed);
+
+      const trigger = (mentioned || delegateTriggered) ? (
         (!question && !ref?.content) ? '纯@带历史' : storage.historyTrigger(question || '')
       ) : null;
 
@@ -651,23 +769,28 @@ function createEngine({ config, storage, groupManager, agentManager, taskRegistr
         storage.rememberMessage(channel, chatId, senderName || senderId, question, okImages, okFiles);
       }
 
-      // 群聊未 @：只记历史不惊动 Agent
-      if (!isInternal && chatType === 'group' && config.requireMention && !mentioned) {
+      // 群聊未 @机器人、也未命中属于当前 Agent 的允许代答人员：只记历史不惊动 Agent
+      if (!isInternal && chatType === 'group' && config.requireMention && !mentioned && !delegateTriggered) {
         const summary = [question, okImages.length ? `[${okImages.length}张图]` : '', okFiles.length ? `[${okFiles.length}个附件]` : ''].filter(Boolean).join(' ');
         console.log(`[历史] 通道=${channel} 群=${chatId} 记录 ${senderName || senderId}: ${summary.slice(0, 60)}`);
         return;
       }
 
-      // 触发权限白名单（内部扩展定时任务跳过发信人校验）
-      if (!isInternal && !groupManager.isAllowedTriggerUser(chatId, senderId, channel)) {
-        console.log(`[权限] 忽略非白名单用户触发：通道=${channel} 群=${chatId} 发送人=${senderName || '未知'} (uid=${senderId})`);
+      // 直接 @机器人触发：仅使用原有白名单，不受代答配置影响
+      if (!isInternal && mentioned && !groupManager.isAllowedTriggerUser(chatId, senderId, channel)) {
+        console.log(`[权限] 忽略非白名单用户直接触发：通道=${channel} 群=${chatId} 发送人=${senderName || '未知'} (uid=${senderId})`);
+        return;
+      }
+
+      // @被代答人员触发：使用独立代答白名单，不沿用直接 @机器人白名单
+      if (!isInternal && delegate && !delegateAllowed) {
+        console.log(`[权限] 忽略非代答白名单用户 @${delegate.name || '被代答人员'}：通道=${channel} 群=${chatId} 发送人=${senderName || '未知'} (uid=${senderId})`);
         return;
       }
 
       // 路由并严格校验目标开发 Agent（已配置 agents.json 时绝不静默张冠李戴）
-      const groupCtx = groupManager.resolveGroupContext(chatId, channel);
-      let agent = null;
-      if (agentManager) {
+      let agent = preResolvedAgent;
+      if (agentManager && !agent) {
         const resolved = agentManager.resolveAgent({
           agentId: explicitAgentId,
           botId,
@@ -679,7 +802,13 @@ function createEngine({ config, storage, groupManager, agentManager, taskRegistr
           return;
         }
         agent = resolved.agent;
-        if (agent) console.log(`[路由] 群=${chatId} -> Agent=${agent.id}（route=${explicitAgentId || '-'} botId=${botId || '-'}）`);
+      }
+      if (agent) console.log(`[路由] 群=${chatId} -> Agent=${agent.id}（route=${explicitAgentId || '-'} botId=${botId || '-'}）`);
+
+      // 代答只允许交给本群对应代答规则指定的 Agent，避免同群其他机器人抢答
+      if (delegate && delegate.agentId && (!agent || agent.id !== delegate.agentId)) {
+        console.log(`[代答跳过] 通道=${channel} 群=${chatId} @${delegate.name || '被代答人员'} 应由 ${delegate.agentId} 处理，当前路由 Agent=${agent?.id || '-'}`);
+        return;
       }
 
       // 轻量群控指令（/status、/clear 及扩展插件自定义指令）：放在路由之后，确保只影响目标 Agent
@@ -688,7 +817,7 @@ function createEngine({ config, storage, groupManager, agentManager, taskRegistr
       }
 
       // 纯图片/附件 @ 但全部下载失败：友好提示
-      if (!question && mentioned && (rawImages.length || rawFiles.length) && !okImages.length && !okFiles.length) {
+      if (!question && (mentioned || delegateTriggered) && (rawImages.length || rawFiles.length) && !okImages.length && !okFiles.length) {
         const tip = '这个图片或文件暂时拉取失败了，麻烦重新发一下或者用文字说明下问题，我马上处理。';
         console.log(`[附件] 通道=${channel} 群=${chatId} 纯图片/附件触发且全部下载失败，回推降级提示`);
         if (config.pushEnabled) {
@@ -725,7 +854,7 @@ function createEngine({ config, storage, groupManager, agentManager, taskRegistr
       }
 
       const quoteSummary = buildQuoteSummary(question, history, okImages, ref, okFiles);
-      console.log(`[收到] 通道=${channel} 群=${chatId} 触发人=${senderName || senderId} 问题=${JSON.stringify(effectiveQuestion)}${ref?.content ? ' [带引用]' : ''}${replyMsgId ? ` [rMsgId=${replyMsgId}]` : ''}${okImages.length ? ` 附带${okImages.length}张图` : ''}${okFiles.length ? ` 附带${okFiles.length}个附件` : ''}（${trigger ? `命中「${trigger}」带 ${history.length} 条历史` : '未依赖上下文，不带历史'}）`);
+      console.log(`[收到] 通道=${channel} 群=${chatId} 触发人=${senderName || senderId}${delegateTriggered ? ` 代答对象=${delegate.name || delegate.uid || '-'}` : ''} 问题=${JSON.stringify(effectiveQuestion)}${ref?.content ? ' [带引用]' : ''}${replyMsgId ? ` [rMsgId=${replyMsgId}]` : ''}${okImages.length ? ` 附带${okImages.length}张图` : ''}${okFiles.length ? ` 附带${okFiles.length}个附件` : ''}（${trigger ? `命中「${trigger}」带 ${history.length} 条历史` : '未依赖上下文，不带历史'}）`);
 
       enqueue({
         channel,
@@ -744,6 +873,7 @@ function createEngine({ config, storage, groupManager, agentManager, taskRegistr
         replyMsgId,
         meta,
         agent,
+        delegate: delegateTriggered ? delegate : null,
         projects: (groupCtx?.resolvedProjects || []).map((p) => p.key),
       });
     };

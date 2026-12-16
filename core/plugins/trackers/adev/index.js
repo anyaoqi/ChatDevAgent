@@ -1,3 +1,6 @@
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
 const { extractJson, quoteShellArg, spawnCapture } = require('../../../src/utils');
 
 const KIND_TO_CMD = {
@@ -23,6 +26,58 @@ function inferKindFromId(idOrCode, explicitKind = '') {
   if (s.startsWith('INC-')) return 'incidents';
   if (s.startsWith('TASK-')) return 'tasks';
   return 'bugs';
+}
+
+function loadAdevApiConfig() {
+  let fileCfg = {};
+  for (const p of [path.join(os.homedir(), '.agiledev-cli.json'), path.join(process.cwd(), 'adev.config.json')]) {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(p, 'utf8'));
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) { fileCfg = parsed; break; }
+    } catch { /* 尝试下一个配置位置 */ }
+  }
+  let baseURL = String(process.env.ADEV_BASE_URL || fileCfg.baseURL || 'https://scrum.chitem.com').trim().replace(/\/+$/, '');
+  baseURL = baseURL.replace(/\/api\/v1$/i, '') || 'https://scrum.chitem.com';
+  const token = String(process.env.ADEV_TOKEN || fileCfg.token || '').trim();
+  return { baseURL, token };
+}
+
+async function adevApiRequest(endpoint, { method = 'GET', body } = {}) {
+  const cfg = loadAdevApiConfig();
+  if (!cfg.token) {
+    return { ok: false, error: '未配置敏捷系统 API Key，请执行 adev config set-token <token> 或配置 ADEV_TOKEN' };
+  }
+  const url = `${cfg.baseURL}/api/v1${endpoint}`;
+  let res;
+  try {
+    res = await fetch(url, {
+      method,
+      headers: { Authorization: `Bearer ${cfg.token}`, ...(body ? { 'Content-Type': 'application/json' } : {}) },
+      body: body ? JSON.stringify(body) : undefined,
+      signal: AbortSignal.timeout(30000),
+    });
+  } catch (e) {
+    return { ok: false, error: `敏捷系统请求失败：${e.message}` };
+  }
+  let payload = null;
+  try { payload = await res.json(); } catch { return { ok: false, error: `敏捷系统返回非 JSON（HTTP ${res.status}）` }; }
+  if (res.status === 401) return { ok: false, error: '敏捷系统 API Key 无效或已过期，请执行 adev config set-token <token>' };
+  if (res.status === 403) return { ok: false, error: '敏捷系统 API Key 无此操作权限' };
+  if (!res.ok || (payload && payload.code !== undefined && payload.code !== 200)) {
+    return { ok: false, error: `敏捷系统接口错误(HTTP ${res.status}, code=${payload?.code ?? '-'})：${payload?.message || '未知错误'}` };
+  }
+  return { ok: true, data: payload?.data };
+}
+
+function formatDateLocal(date) {
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+}
+
+function addDaysLocal(base, days) {
+  const d = new Date(base.getTime());
+  d.setDate(d.getDate() + days);
+  return d;
 }
 
 async function runAdev(args, timeoutMs = 30000) {
@@ -108,6 +163,74 @@ function createAdevTracker(coreConfig) {
     return runAdev(['bugs', 'comment', quoteShellArg(id), '--content', quoteShellArg(text)]);
   }
 
+  // 产品助手把明确需求派发到敏捷系统：直接创建「通用任务」(generic-tasks)，不创建需求/开发任务
+  async function createRequirement(input = {}) {
+    const title = String(input.title || '').trim();
+    if (!title) return { ok: false, error: '缺少任务标题 title' };
+    const criteria = Array.isArray(input.acceptanceCriteria)
+      ? input.acceptanceCriteria.map((x) => String(x || '').trim()).filter(Boolean)
+      : [];
+    const descParts = [];
+    if (input.description) descParts.push(String(input.description).trim());
+    if (criteria.length) {
+      descParts.push('', '验收标准：', ...criteria.map((c, i) => `${i + 1}. ${c}`));
+    }
+    let assigneeId = input.assigneeId !== undefined && input.assigneeId !== null && input.assigneeId !== ''
+      ? Number(input.assigneeId)
+      : undefined;
+    if (!Number.isFinite(assigneeId)) {
+      // 与敏捷系统通用任务页面默认行为一致：未指定负责人时默认当前登录用户
+      const me = await whoami();
+      const uid = Number(me?.ok ? (me.user?.id ?? me.user?.user?.id) : NaN);
+      if (Number.isFinite(uid)) assigneeId = uid;
+    }
+    const now = new Date();
+    const payload = {
+      title,
+      assignee_id: Number.isFinite(assigneeId) ? assigneeId : null,
+      task_type: String(input.taskType || '其他').trim() || '其他',
+      subdomain: input.subdomain ? String(input.subdomain).trim() : null,
+      planned_start: input.plannedStart || formatDateLocal(now),
+      planned_end: input.plannedEnd || formatDateLocal(addDaysLocal(now, 3)),
+      story_points: Number.isFinite(Number(input.storyPoints)) ? Number(input.storyPoints) : 1,
+      description: descParts.join('\n'),
+    };
+    const r = await adevApiRequest('/generic-tasks', { method: 'POST', body: payload });
+    if (!r.ok) return r;
+    const data = r.data || {};
+    const created = (data && typeof data === 'object' && !Array.isArray(data))
+      ? (data.item || data.task || data)
+      : {};
+    const id = created && created.id !== undefined ? String(created.id) : '';
+    return {
+      ok: true,
+      id,
+      code: '',
+      genericTask: Boolean(id),
+      stdout: JSON.stringify(data),
+      stderr: '',
+    };
+  }
+
+  async function updateRequirement(idOrCode, patch = {}) {
+    const id = String(idOrCode || '').trim();
+    if (!id) return { ok: false, error: '缺少通用任务 ID' };
+    const data = {};
+    if (patch.title) data.title = String(patch.title);
+    if (patch.description) data.description = String(patch.description);
+    if (patch.taskType) data.task_type = String(patch.taskType);
+    if (patch.subdomain !== undefined) data.subdomain = patch.subdomain;
+    if (patch.status) data.status = String(patch.status);
+    if (patch.assigneeId !== undefined) data.assignee_id = patch.assigneeId;
+    if (patch.plannedStart) data.planned_start = String(patch.plannedStart);
+    if (patch.plannedEnd) data.planned_end = String(patch.plannedEnd);
+    if (patch.storyPoints !== undefined) data.story_points = Number(patch.storyPoints);
+    if (!Object.keys(data).length) return { ok: false, error: '缺少需要更新的字段' };
+    const r = await adevApiRequest(`/generic-tasks/${encodeURIComponent(id)}`, { method: 'PUT', body: data });
+    if (!r.ok) return r;
+    return { ok: true, stdout: JSON.stringify(r.data ?? {}), stderr: '' };
+  }
+
   return {
     id: 'adev',
     name: 'AgileDev 敏捷系统 (adev-cli)',
@@ -173,6 +296,8 @@ function createAdevTracker(coreConfig) {
     listItems,
     showItem,
     addComment,
+    createRequirement,
+    updateRequirement,
 
     async stop() {},
   };

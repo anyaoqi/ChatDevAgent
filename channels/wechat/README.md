@@ -6,22 +6,22 @@
 
 1. **（可选）安装终端二维码渲染依赖**：
    ```bash
-   node weaver/cli.js install wechat
+   node core/cli.js install wechat
    ```
    > 不装也能用，只是终端会打印二维码 URL 而不是字符二维码。
 
 2. **扫码登录微信**：
-   直接双击 `weaver/login-wechat.bat` 或运行：
+   直接双击 `channels/wechat/login.bat` 或运行：
    ```bash
-   node weaver/cli.js login wechat
+   node core/cli.js login wechat
    ```
    用手机微信扫码确认后，凭证自动保存到 `%TEMP%\weaver-callback\wechat-auth.json`。
 
-3. **在 `weaver/.env` 中启用微信通道**（支持与泛微 OA 同时开启）：
+3. **在 `core/.env` 中启用微信通道**（支持与泛微 OA 同时开启）：
    ```env
    CHANNELS=weaver-oa,wechat
    ```
-   重启 `weaver/start.bat` 或 `start-bg.bat` 即可在微信私聊中直接发文字、图片或文件给本机 AI 员工。
+   重启 `core/start.bat` 或 `core/start-bg.bat` 即可在微信私聊中直接发文字、图片或文件给本机 AI 员工。
 
 ## 可选环境变量
 

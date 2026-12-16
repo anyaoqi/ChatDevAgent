@@ -54,12 +54,13 @@ function createAgentManager(config) {
 
         const overrides = a.overrides && typeof a.overrides === 'object' ? { ...a.overrides } : {};
         // 兼容简写：直接在 agent 顶层写后端覆盖参数
-        for (const k of ['agentBackend', 'agentBot', 'orcaBot', 'orcaAgentId', 'orcaProvider', 'orcaWorktree', 'openbotAgent', 'agentCwd', 'gitBranchAuthor']) {
+        for (const k of ['agentBackend', 'agentBot', 'orcaBot', 'orcaAgentId', 'orcaProvider', 'orcaWorktree', 'openbotAgent', 'miraMode', 'miraAssistant', 'miraChatRoom', 'miraChatAs', 'miraAgent', 'miraModel', 'miraEffort', 'miraRoute', 'miraPort', 'miraCwd', 'agentCwd', 'gitBranchAuthor']) {
           if (a[k] && !overrides[k]) overrides[k] = a[k];
         }
         return {
           id,
           name: a.name || id,
+          role: String(a.role || overrides.role || '').trim().toLowerCase(),
           botIds: [...botIds],
           botNames: [...botNames],
           channels,

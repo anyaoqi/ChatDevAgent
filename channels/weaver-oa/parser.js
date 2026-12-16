@@ -277,6 +277,42 @@ function extractRef(body, inner) {
   return { id, fromName, content, type, ownerUid };
 }
 
+// 提取本条消息中所有被 @ 的人员（机器人或普通群成员）。
+// 返回 [{ uid, name }]，供「允许谁 @机器人」与「@产品人员由助手代答」两套规则分别判定。
+function extractMentionedUsers(body, inner) {
+  const byUid = new Map();
+  const add = (uid, name = '') => {
+    const id = String(uid == null ? '' : uid).trim();
+    if (!id) return;
+    const nm = String(name || '').trim();
+    const prev = byUid.get(id);
+    if (prev) {
+      if (nm && !prev.name) prev.name = nm;
+    } else {
+      byUid.set(id, { uid: id, name: nm });
+    }
+  };
+
+  const dt = Array.isArray(inner?.dt) ? inner.dt : [];
+  for (const d of dt) {
+    const aus = d?.txt?.aus;
+    if (!Array.isArray(aus)) continue;
+    for (const a of aus) {
+      if (!a || a.fd !== '@') continue;
+      add(a.id, a.nm || a.name || '');
+    }
+  }
+
+  const raw = String(body?.['触发内容'] || '');
+  for (const m of raw.matchAll(/:@(\d+);/g)) add(m[1]);
+
+  const list = body?.['@人员列表'];
+  const ids = Array.isArray(list) ? list : (list ? [list] : []);
+  for (const id of ids) add(id);
+
+  return [...byUid.values()];
+}
+
 // 判断指定机器人是否被 @（严格检查目标 UID，避免同群多机器人互相误触发）
 function isUidMentioned(body, inner, uid) {
   if (!uid) return false;
@@ -304,5 +340,6 @@ module.exports = {
   extractFiles,
   extractQuestion,
   extractRef,
+  extractMentionedUsers,
   isUidMentioned,
 };

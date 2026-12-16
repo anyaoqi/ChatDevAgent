@@ -10,6 +10,20 @@
 
 ## 已内置插件
 
+### `product-workflow`（产品助手需求池工作流）
+
+向 `role: "product"` 的产品 Agent 注入工作流约束、`node core/cli.js req ...` 用法与当前需求池摘要，并提供群内零 Token 快捷指令 `/reqs`、`/需求池`（查看未关闭需求）。
+
+产品助手按「查重 → 澄清沉淀（clarifying）→ 补齐验收标准（ready）→ 在敏捷系统创建通用任务 generic-tasks（dispatched）」流程工作；需求池持久化在 `core/data/product-requirements.json`。详见 `ai/plugin/skills/product-workflow/SKILL.md`。
+
+> 任意 Agent 的「@某人由助手代答」规则位于 `core/groups.json` 的群级 `delegates` 数组（按 `agentId` 区分，`people` 配置被代答人员，`allowedTriggerUsers` 独立控制代答触发白名单），与直接 `@机器人` 的 `allowedUsers` 白名单互不干扰；旧版单 `productAssistant` 配置继续兼容。
+
+在 `core/.env` 中配置：
+
+```env
+EXTENSIONS=autofix-patrol,product-workflow
+```
+
 ### `autofix-patrol`（群内开关定时巡检插件）
 
 随 Skill 打包在 `ai-plugin/skills/autofix-patrol/scripts/scheduler.js`（由 `SKILL.md` 的 `extension` 字段声明），由本地常驻的 `weaver` 充当定时器，在任意聊天群内 `@机器人` 即可远程开关挂机巡检。

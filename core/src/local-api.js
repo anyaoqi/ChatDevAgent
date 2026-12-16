@@ -189,6 +189,8 @@ function createLocalApi({ config, storage, groupManager, agentManager, channelRe
       try {
         const meta = { ...(body?.meta || {}) };
         if (body?.robotToken) meta.robotToken = body.robotToken;
+        const agentId = String(body?.agentId || body?.agent || meta.agentId || '').trim();
+        if (agentId) meta.agentId = agentId;
         const replyMsgId = body?.replyMsgId ? String(body.replyMsgId).trim() : '';
         const atUsers = Array.isArray(body?.atUsers) ? body.atUsers.map((u) => String(u).trim()).filter(Boolean) : [];
         const useMarkdown = body?.markdown !== undefined ? Boolean(body.markdown) : (body?.plain === false);
@@ -201,11 +203,12 @@ function createLocalApi({ config, storage, groupManager, agentManager, channelRe
           markdown: useMarkdown,
           meta,
         });
-        console.log(`[本机发送] 通道=${ch.id} 群=${scid || '默认'}${replyMsgId ? ` [rMsgId=${replyMsgId}]` : ''} 已回推: ${sendText.slice(0, 80)}`);
+        console.log(`[本机发送] 通道=${ch.id} 群=${scid || '默认'}${agentId ? ` agent=${agentId}` : ''}${replyMsgId ? ` [rMsgId=${replyMsgId}]` : ''} 已回推: ${sendText.slice(0, 80)}`);
         return sendJson(200, {
           ok: true,
           pushed: true,
           channel: ch.id,
+          agentId: agentId || null,
           text: sendText,
           scid: scid || null,
           replyMsgId: replyMsgId || null,

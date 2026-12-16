@@ -8,6 +8,7 @@ const {
   extractFiles,
   extractQuestion,
   extractRef,
+  extractMentionedUsers,
   isUidMentioned,
 } = require('./parser');
 
@@ -225,11 +226,22 @@ function createWeaverOaChannel(coreConfig) {
         const senderName = inner.sname ? String(inner.sname) : '';
         const senderCid = inner.scid ? String(inner.scid) : '';
         const text = extractQuestion(body, inner);
+        const mentionedUsers = extractMentionedUsers(body, inner);
         const images = extractImages(inner);
         const files = extractFiles(inner);
         const ref = extractRef(body, inner);
-        const mentioned = isMentioned(body, inner, botCfg, callbackRobotUid);
+        let mentioned = isMentioned(body, inner, botCfg, callbackRobotUid);
         const mentionedUid = detectMentionedBot(body, inner, botCfg, callbackRobotUid);
+        // 默认 /callback 路由可能同时收到同群多机器人的全量群消息：
+        // 只有真正 @ 到本回调机器人自己时才算触发，避免 @产品助手 却误触发开发助手。
+        if (!botCfg.agentId) {
+          const ownUid = String(callbackRobotUid || botCfg.uid || oaEnv.robotUid || store.getLearnedRobotUid('default') || '').trim();
+          if (ownUid) {
+            const ownName = String(body.robotName || '').trim();
+            const rawTrigger = String(body['触发内容'] || '');
+            mentioned = isUidMentioned(body, inner, ownUid) || Boolean(ownName && rawTrigger.includes(`@${ownName}`));
+          }
+        }
         const robotToken = String(body.robotToken || '');
         if (chatId && robotToken) store.rememberGroupToken(chatId, robotToken, botCfg.agentId);
 
@@ -296,6 +308,7 @@ function createWeaverOaChannel(coreConfig) {
           senderName,
           text,
           mentioned,
+          mentionedUsers,
           agentId: botCfg.agentId,
           botId: botCfg.uid || callbackRobotUid || mentionedUid,
           botName: String(body.robotName || botCfg.name || ''),

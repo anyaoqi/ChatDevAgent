@@ -47,6 +47,9 @@ description: 本机业务项目关键词与本地仓库路径映射、Git Worktr
   - 新需求/独立线上 Bug 从最新 `master` 建分支（`feature/...`、`fix/...`）；
   - **若用户明确要求“直接在 `<分支名>` 修复/开发”或未上线任务的测试缺陷修复，必须直接检出该已有分支（`wt_open` 传 `existingBranch` / CLI 传 `--existing-branch`）到专属 Worktree 修改并提交，严禁擅自用 `baseBranch` 另开新分支**；若检出失败则如实汇报，不得私自降级新建分支。
   - 仅在 Worktree 内改动并提交。
+- **测试/验收后的发版规范（严格遵守 `dy-skill-git` 场景5）**：
+  - 测试或验收完成后，如果用户 @开发助手 说了「发版」「发线上」「发生产」之类的话，**第一步必须先和用户确认发版分支和发版内容**，禁止未经确认直接合入 `master` 或触发生产流水线；
+  - **用户确认以后**，按 `dy-skill-git` Skill 中的「场景5：发版到生产」流程开始发版（检查本机云效个人令牌 `ALIBABA_CLOUD_YUNXIAO_ACCESS_TOKEN` / `ALIBABA_CLOUD_YUNXIAO_ORGANIZATION_ID` 及权限 → 同步最新 `origin/master` 到发版分支 → 创建云效 MR 并检查冲突 → 通过 MR 合并到 `master` → 运行生产正式环境流水线并轮询至结束 → 如实通知发版成功或失败；任一条件或权限不满足立即停止并通知用户手动发版）。
 - 禁止跨项目修改代码；禁止将 `test` 分支合并回任务分支或 `master`；遇合并冲突立即停止并交由人工确认。
 
 ## 四、开发任务中文执行回报模板（对内汇报）

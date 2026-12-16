@@ -44,6 +44,7 @@ const targets = [
       'ai/souls/shared/redlines.md',
       'ai/plugin/skills/oa-group-reply/SKILL.md',
       'ai/plugin/skills/project-workspace-map/SKILL.md',
+      'ai/plugin/skills/product-workflow/SKILL.md',
     ],
   },
   {
@@ -59,6 +60,7 @@ const targets = [
       'ai/souls/developer/SOUL.md',
       'ai/souls/shared/redlines.md',
       'ai/plugin/skills/project-workspace-map/SKILL.md',
+      'ai/plugin/skills/dy-skill-git/SKILL.md',
     ],
   },
 ];

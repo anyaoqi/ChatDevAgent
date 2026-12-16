@@ -25,6 +25,8 @@ const DEFAULT_TRIGGER_WORDS = [
   // 信息不完整的信号词：单看这句不知道指什么
   '开始', '继续做', '接着做', '搞定了', '搞定它', '动手', '开工', '执行', '来吧',
   '这个需求', '那个需求', '需求', '方案', '按方案', '按计划', '照做', '就办', '安排',
+  // 测试验收与发版信号（测试/验收完成后 @开发助手 发版时自动带群聊上下文）
+  '发版', '发线上', '发生产', '发布', '上线', '确认发版', '可以发', '验收通过', '测试通过',
   // 图片、附件与合并转发指代词：先发图/发文件/转发聊天记录再 @ 机器人时自动带历史
   '图', '截图', '图片', '看图', '这张', '上图', '上面的图',
   '文件', '附件', '文档', '表格', 'excel', 'pdf', '日志',
@@ -85,6 +87,7 @@ const config = {
   maxParallel: Math.max(1, Number(process.env.MAX_PARALLEL || 3)),
   agentMaxConcurrent: Math.max(1, Number(process.env.AGENT_MAX_CONCURRENT || 2)),
   tasksFile: process.env.TASKS_FILE ? resolveDir(process.env.TASKS_FILE, '') : path.join(DATA_DIR, 'tasks.json'),
+  productReqsFile: process.env.PRODUCT_REQS_FILE ? resolveDir(process.env.PRODUCT_REQS_FILE, '') : path.join(DATA_DIR, 'product-requirements.json'),
   taskIdleMs: Number(process.env.TASK_IDLE_MS || 48 * 60 * 60 * 1000),
   // 任务专属 Worktree 根目录与默认 Git 策略（支持在 groups.json 按项目覆写）
   worktreeRoot: process.env.WORKTREE_ROOT || path.join(REPO_ROOT, '..', '.worktrees'),
@@ -126,6 +129,8 @@ const config = {
   receiptEnabled: process.env.RECEIPT_ENABLED !== '0',
   receiptDelayMs: Number(process.env.RECEIPT_DELAY_MS || 20000),
   receiptText: process.env.RECEIPT_TEXT || '已收到，正在处理，请稍候。',
+  // 产品助手面向客户群：强制纯文本、去内部字段，并限制最大回复长度，避免长篇技术内容
+  productReplyMaxChars: Math.max(80, Number(process.env.PRODUCT_REPLY_MAX_CHARS || 200)),
 
   // 持久化状态（dataDir）与日志/临时媒体缓存（logDir）分离
   legacyTempDir: LEGACY_TEMP_DIR,

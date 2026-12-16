@@ -164,7 +164,7 @@ function parseIlinkMessage(rawMsg) {
   };
 }
 
-// 终端扫码登录向导（node weaver/cli.js login wechat 或双击 login-wechat.bat）
+// 终端扫码登录向导（node core/cli.js login wechat 或双击 channels/wechat/login.bat）
 async function login(coreConfig) {
   const authFile = getAuthFilePath(coreConfig);
   const baseUrl = DEFAULT_BASE_URL;

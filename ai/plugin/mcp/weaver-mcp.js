@@ -71,6 +71,10 @@ const TOOLS = [
           type: 'string',
           description: '要发送到 OA 群的回复内容',
         },
+        agentId: {
+          type: 'string',
+          description: '可选：发送消息使用的机器人 Agent ID（如 product-beichen、dev-a）；不传则使用默认机器人',
+        },
         replyMsgId: {
           type: 'string',
           description: '可选，要气泡引用的原 OA 消息 ID',
@@ -293,6 +297,7 @@ async function executeTool(name, args = {}) {
         markdown: args.markdown !== undefined ? Boolean(args.markdown) : true,
       };
       if (args.replyMsgId) payload.replyMsgId = String(args.replyMsgId).trim();
+      if (args.agentId) payload.agentId = String(args.agentId).trim();
       if (Array.isArray(args.atUsers) && args.atUsers.length) payload.atUsers = args.atUsers;
       const data = await callWeaver('POST', '/local/send', payload);
       return JSON.stringify(data, null, 2);
