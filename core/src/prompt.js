@@ -1,25 +1,6 @@
-const fs = require('node:fs');
 const path = require('node:path');
 
 function createPromptBuilder(config, groupManager) {
-  let cachedInlineRules = null;
-
-  function loadInlineRules() {
-    if (cachedInlineRules !== null) return cachedInlineRules;
-    try {
-      const rulesPath = config.inlineRulesFile || config.oaSkillFile;
-      if (!rulesPath) {
-        cachedInlineRules = '';
-        return cachedInlineRules;
-      }
-      const raw = fs.readFileSync(rulesPath, 'utf8').replace(/\r\n/g, '\n');
-      cachedInlineRules = raw.replace(/^---\n[\s\S]*?\n---\n+/, '').trim();
-    } catch {
-      cachedInlineRules = '';
-    }
-    return cachedInlineRules;
-  }
-
   function buildPrompt({
     channel = config.defaultChannel || 'weaver-oa',
     channelName = 'OA',
@@ -33,6 +14,7 @@ function createPromptBuilder(config, groupManager) {
     files = [],
     ref = null,
     delegate = null,
+    agent = null,
   }) {
     const ctx = groupManager.resolveGroupContext(chatId, channel);
     const groupLabel = ctx?.groupName ? `${ctx.groupName} (${chatId || '未知'})` : (chatId || '未知');
@@ -44,25 +26,23 @@ function createPromptBuilder(config, groupManager) {
     const lines = [`${tag} ${chatType === 'private' ? '会话' : '群'}: ${groupLabel} | 发送人: ${who}`];
 
     if (delegate) {
-      const name = String(delegate.name || delegate.uid || '产品人员').trim();
-      lines.push('', `[代答场景] 客户 @${name}，${name} 委托本助手代为回复。请以本助手身份先处理，不要冒充${name}本人；需要确认关键业务信息时集中向客户澄清，必要时提示由${name}进一步确认。`);
+      const name = String(delegate.name || delegate.uid || '指定人员').trim();
+      lines.push('', `[代答] 发送人 @了 ${name}，当前由本助手代答。`);
     }
 
+    const includeRepos = !agent || agent.context?.repos === true;
     if (ctx && ctx.resolvedProjects.length) {
       for (const proj of ctx.resolvedProjects) {
         lines.push(`[所属项目] ${proj.name} (${proj.key})`);
-        for (const r of proj.repos) {
-          if (r && r.path) lines.push(`- ${r.role || '仓库'}: ${r.path}`);
+        if (includeRepos) {
+          for (const r of proj.repos) {
+            if (r && r.path) lines.push(`- ${r.role || '仓库'}: ${r.path}`);
+          }
         }
       }
       if (ctx.note) lines.push(`[群备注] ${ctx.note}`);
     } else if (chatId) {
       console.log(`[群映射] 未配置的会话 ${channel}:${chatId}，可在 core/groups.json 的 groups 中绑定对应项目`);
-    }
-
-    if (config.inlineAgentRules) {
-      const rules = loadInlineRules();
-      if (rules) lines.push('', rules);
     }
 
     const validCurrentImgs = Array.isArray(images) ? images.filter((i) => i && i.localPath) : [];

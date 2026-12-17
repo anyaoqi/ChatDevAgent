@@ -70,6 +70,14 @@ function createAgentManager(config) {
           maxConcurrent: Number.isFinite(Number(a.maxConcurrent)) && Number(a.maxConcurrent) >= 1
             ? Math.floor(Number(a.maxConcurrent))
             : null,
+          context: {
+            repos: Boolean(a.context?.repos),
+            worktree: Boolean(a.context?.worktree),
+          },
+          reply: {
+            requirePublicTag: Boolean(a.reply?.requirePublicTag),
+          },
+          extensions: Array.isArray(a.extensions) ? a.extensions.map(String).filter(Boolean) : [],
           overrides,
         };
       });

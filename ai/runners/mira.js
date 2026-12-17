@@ -1,9 +1,94 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { extractJson, parseJsonLines, spawnCapture } = require('../../core/src/utils');
+const { extractJson, parseJsonLines, spawnCapture, truncateBeforeInternalTail, extractExplicitPublicReply } = require('../../core/src/utils');
 
 const MAX_INLINE_TEXT_CHARS = 16000;
+const MAX_PERSISTED_PUSHED_REPLIES = 20;
+const PENDING_CHOICE_TTL_MS = 2 * 60 * 60 * 1000;
+
+// 按 room#dispatchSeq 维护当前进程内唯一后台监听器，避免 dispatch / told / asking 重复拉起多个监听导致双推
+const activeWatches = new Map();
+// 按 room::chatId 暂存最近一次发往群聊/私聊的待确认选项卡片，便于用户回复「1 / 选2」时准确映射到对应选项
+const pendingChoices = new Map();
+
+function resolveWatchStoreFile(config = {}) {
+  if (config?.miraWatchFile) return String(config.miraWatchFile);
+  if (config?.dataDir) return path.join(config.dataDir, 'mira-watches.json');
+  return '';
+}
+
+function sanitizeJsonValue(val) {
+  if (val === null || val === undefined) return val;
+  const t = typeof val;
+  if (t === 'string' || t === 'number' || t === 'boolean') return val;
+  if (Array.isArray(val)) return val.map(sanitizeJsonValue).filter((v) => v !== undefined);
+  if (t === 'object' && !(val instanceof RegExp)) {
+    const out = {};
+    for (const [k, v] of Object.entries(val)) {
+      const sv = sanitizeJsonValue(v);
+      if (sv !== undefined) out[k] = sv;
+    }
+    return out;
+  }
+  return undefined;
+}
+
+function loadPersistedWatches(storeFile) {
+  if (!storeFile || !fs.existsSync(storeFile)) return {};
+  try {
+    const parsed = JSON.parse(fs.readFileSync(storeFile, 'utf8'));
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed;
+  } catch { /* 损坏时忽略 */ }
+  return {};
+}
+
+function savePersistedWatches(storeFile, mapObj) {
+  if (!storeFile) return;
+  try {
+    fs.mkdirSync(path.dirname(storeFile), { recursive: true });
+    const tmp = `${storeFile}.tmp.${process.pid}.${Date.now()}`;
+    fs.writeFileSync(tmp, JSON.stringify(mapObj, null, 2), 'utf8');
+    fs.renameSync(tmp, storeFile);
+  } catch (e) {
+    console.log(`[Mira监听持久化写入失败] ${e.message}`);
+  }
+}
+
+function upsertPersistedWatch(storeFile, record) {
+  if (!storeFile || !record?.key) return;
+  const all = loadPersistedWatches(storeFile);
+  all[record.key] = sanitizeJsonValue(record);
+  savePersistedWatches(storeFile, all);
+}
+
+function removePersistedWatch(storeFile, key) {
+  if (!storeFile || !key) return;
+  const all = loadPersistedWatches(storeFile);
+  if (!(key in all)) return;
+  delete all[key];
+  savePersistedWatches(storeFile, all);
+}
+
+function buildDeliverySnapshot(ctx = {}, file = null) {
+  if (ctx?.delivery && typeof ctx.delivery === 'object') {
+    return sanitizeJsonValue({ ...ctx.delivery, promptFile: ctx.delivery.promptFile || file || null });
+  }
+  if (!ctx?.channel || !ctx?.chatId) return null;
+  return sanitizeJsonValue({
+    channel: ctx.channel,
+    chatId: ctx.chatId,
+    senderId: ctx.senderId || '',
+    senderName: ctx.senderName || '',
+    agentId: ctx.agent?.id || '',
+    requirePublicTag: shouldRequirePublicTag(ctx),
+    question: ctx.question || '',
+    atUsers: Array.isArray(ctx.atUsers) ? ctx.atUsers : [],
+    replyMsgId: ctx.replyMsgId || '',
+    meta: ctx.meta || {},
+    promptFile: file || null,
+  });
+}
 
 function resolveMirasimHome(config = {}) {
   const raw = String(config.miraHome ?? process.env.MIRASIM_HOME ?? '').trim();
@@ -179,12 +264,305 @@ function matchesRequest(ev, reqSeq) {
   return false;
 }
 
-function formatAskText(ev) {
+function makeChoiceKey(room, chatId, senderId = '') {
+  const r = String(room || '').trim();
+  if (!r) return '';
+  const cid = String(chatId || '').trim();
+  const sid = String(senderId || '').trim();
+  const scope = ((!cid || cid === '0') && sid) ? `private:${sid}` : cid;
+  return `${r}::${scope}`;
+}
+
+function rememberPendingChoice(room, chatId, choice, dispatchSeq = null, senderId = '') {
+  const key = makeChoiceKey(room, chatId, senderId);
+  if (!key || !choice || !Array.isArray(choice.options) || !choice.options.length) return;
+  pendingChoices.set(key, {
+    title: String(choice.title || '').trim(),
+    question: String(choice.question || '').trim(),
+    multi: Boolean(choice.multi),
+    options: choice.options.map((opt, idx) => ({
+      index: idx + 1,
+      label: String(opt?.label || '').trim(),
+      value: String(opt?.value ?? opt?.label ?? '').trim(),
+      description: String(opt?.description || '').trim(),
+    })).filter((opt) => opt.label),
+    dispatchSeq: Number.isFinite(Number(dispatchSeq)) && Number(dispatchSeq) > 0 ? Number(dispatchSeq) : null,
+    createdAt: Date.now(),
+  });
+}
+
+function clearPendingChoice(room, chatId, dispatchSeq = null, senderId = '') {
+  const key = makeChoiceKey(room, chatId, senderId);
+  if (!key) return;
+  const existing = pendingChoices.get(key);
+  if (!existing) return;
+  if (dispatchSeq !== null && existing.dispatchSeq && existing.dispatchSeq !== Number(dispatchSeq)) return;
+  pendingChoices.delete(key);
+}
+
+function clearActiveWatchPendingChoice(room, chatId, senderId = '') {
+  const targetKey = makeChoiceKey(room, chatId, senderId);
+  if (!targetKey) return;
+  for (const w of activeWatches.values()) {
+    const wRoom = w.key.split('#')[0];
+    const wChatId = w.delivery?.chatId || w.ctx?.chatId || '';
+    const wSenderId = w.delivery?.senderId || w.ctx?.senderId || '';
+    if (makeChoiceKey(wRoom, wChatId, wSenderId) !== targetKey) continue;
+    if (typeof w.tracker?.updatePendingChoice === 'function') {
+      w.tracker.updatePendingChoice(null);
+      w.persist();
+    }
+  }
+}
+
+function normalizeChoiceText(s) {
+  return String(s || '').replace(/\s+/g, ' ').trim();
+}
+
+function parseChoiceIndices(replyText, optionCount) {
+  const raw = String(replyText || '').trim();
+  if (!raw || !optionCount || optionCount < 1) return [];
+
+  let nums = [];
+  const singleMatch = /^(?:我?选(?:择|项)?|确认选?|第)?\s*([1-9]\d?)\s*(?:号|项|个)?(?:吧|好了|就行|可以)?[。！!]?$/.exec(raw);
+  if (singleMatch) {
+    nums = [Number(singleMatch[1])];
+  } else {
+    const multiMatch = /^(?:我?选(?:择|项)?\s*)?([1-9]\d?(?:\s*[,，、/+和与]\s*[1-9]\d?)+)\s*(?:号|项|个)?(?:吧|好了|就行|可以)?[。！!]?$/.exec(raw);
+    if (!multiMatch) return [];
+    nums = multiMatch[1].split(/\s*[,，、/+和与]\s*/).map(Number);
+  }
+
+  if (!nums.length || nums.some((n) => !Number.isInteger(n) || n < 1 || n > optionCount)) {
+    return [];
+  }
+  return [...new Set(nums)];
+}
+
+function resolveChoiceReplyAnnotation(questionText, pendingChoice, now = Date.now()) {
+  if (!pendingChoice || !Array.isArray(pendingChoice.options) || !pendingChoice.options.length) return '';
+  if (pendingChoice.createdAt && (now - pendingChoice.createdAt) > PENDING_CHOICE_TTL_MS) return '';
+
+  const indices = parseChoiceIndices(questionText, pendingChoice.options.length);
+  if (!indices.length) return '';
+
+  const picked = indices.map((idx) => {
+    const opt = pendingChoice.options[idx - 1];
+    const descPart = opt.description && opt.description !== opt.label ? `（${opt.description}）` : '';
+    return `第 ${idx} 项「${opt.label}」${descPart}`;
+  });
+  const cardRef = [
+    pendingChoice.title ? `「${pendingChoice.title}」` : '',
+    pendingChoice.question ? `（${pendingChoice.question}）` : '',
+  ].filter(Boolean).join('');
+
+  return `[群聊选项映射] 用户回复「${String(questionText || '').trim()}」对应刚才确认卡片${cardRef}的${picked.join('、')}`;
+}
+
+function dedupeCards(cards = []) {
+  const out = [];
+  const seen = new Set();
+  for (const card of (Array.isArray(cards) ? cards : [])) {
+    if (!card || typeof card !== 'object') continue;
+    const key = card.id ? `id:${card.id}` : JSON.stringify(card);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(card);
+  }
+  return out;
+}
+
+function formatChoiceOptionLines(options = []) {
+  const lines = [];
+  const parsedOptions = [];
+  for (const rawOpt of (Array.isArray(options) ? options : [])) {
+    const isObj = rawOpt && typeof rawOpt === 'object';
+    const label = String(isObj ? (rawOpt.label ?? rawOpt.value ?? rawOpt.text ?? '') : (rawOpt ?? '')).trim();
+    if (!label) continue;
+    const value = String(isObj ? (rawOpt.value ?? label) : label).trim();
+    const desc = String(isObj ? (rawOpt.description ?? rawOpt.desc ?? rawOpt.hint ?? '') : '').trim();
+    const index = parsedOptions.length + 1;
+    parsedOptions.push({ index, label, value, description: desc });
+    lines.push(`${index}. ${label}`);
+    if (desc && desc !== label) {
+      lines.push(`   ${desc}`);
+    }
+  }
+  return { lines, parsedOptions };
+}
+
+// 将 Mira 交互确认卡片（ev.cards）格式化为群聊可读的纯文本结构（标题、关键信息、问题与编号选项）
+function formatCards(cards = [], baseText = '') {
+  const list = dedupeCards(cards);
+  if (!list.length) return { text: '', replaceBase: false, choice: null };
+
+  const normBase = normalizeChoiceText(baseText);
+  const sections = [];
+  const choiceEntries = [];
+  let hasInputBlock = false;
+  let replaceBase = false;
+
+  for (const card of list) {
+    const blocks = Array.isArray(card.blocks) ? card.blocks : [];
+    const bodyParts = [];
+
+    for (const block of blocks) {
+      if (!block || typeof block !== 'object') continue;
+      const bType = String(block.type || '').toLowerCase();
+
+      if (bType === 'facts') {
+        const items = Array.isArray(block.items) ? block.items : [];
+        const factLines = [];
+        for (const item of items) {
+          const k = String(item?.label ?? item?.key ?? '').trim();
+          const v = String(item?.value ?? item?.text ?? '').trim();
+          if (k && v) factLines.push(`· ${k}：${v}`);
+          else if (v) factLines.push(`· ${v}`);
+          else if (k) factLines.push(`· ${k}`);
+        }
+        if (factLines.length) bodyParts.push(factLines.join('\n'));
+        continue;
+      }
+
+      if (bType === 'text' || bType === 'markdown') {
+        const txt = String(block.text ?? block.content ?? '').trim();
+        if (!txt) continue;
+        const normTxt = normalizeChoiceText(txt);
+        if (normBase && (normBase === normTxt || normBase.includes(normTxt))) continue;
+        bodyParts.push(txt);
+        continue;
+      }
+
+      if (['choice', 'select', 'radio', 'multi-choice', 'checkbox'].includes(bType)) {
+        const { lines, parsedOptions } = formatChoiceOptionLines(block.options);
+        if (!lines.length) continue;
+        const isMulti = Boolean(block.multi || block.multiple || bType === 'multi-choice' || bType === 'checkbox' || Number(block.max) > 1);
+        const rawLabel = String(block.label ?? block.question ?? block.title ?? '').trim();
+        const labelLine = rawLabel
+          ? ((isMulti && !/多选/.test(rawLabel)) ? `${rawLabel}（可多选）` : rawLabel)
+          : (isMulti ? '请选择（可多选）：' : '请选择：');
+        bodyParts.push([labelLine, ...lines].join('\n'));
+        choiceEntries.push({
+          title: String(card.title || '').trim(),
+          question: rawLabel,
+          multi: isMulti,
+          options: parsedOptions,
+        });
+        continue;
+      }
+
+      if (['input', 'textarea', 'text-input'].includes(bType)) {
+        const label = String(block.label ?? block.title ?? block.name ?? '').trim();
+        const placeholder = String(block.placeholder ?? '').trim();
+        if (label || placeholder) {
+          bodyParts.push(`${label || '请补充说明'}${placeholder ? `（${placeholder}）` : ''}`);
+          hasInputBlock = true;
+        }
+      }
+    }
+
+    if (!bodyParts.length) continue;
+
+    const title = String(card.title || '').trim();
+    const cardLines = [];
+    if (title) {
+      if (normBase && normBase === normalizeChoiceText(title)) {
+        replaceBase = true;
+      }
+      cardLines.push(`【${title}】`);
+    }
+    cardLines.push(bodyParts.join('\n\n'));
+    sections.push(cardLines.join('\n'));
+  }
+
+  if (!sections.length) {
+    return { text: '', replaceBase: false, choice: null };
+  }
+
+  if (choiceEntries.length === 1) {
+    sections.push(choiceEntries[0].multi
+      ? '请回复选项编号（可多选，如 1、2）或文字说明。'
+      : '请回复选项编号（如 1）或文字说明。');
+  } else if (choiceEntries.length > 1) {
+    sections.push('请按题回复对应选项编号或文字说明。');
+  } else if (hasInputBlock) {
+    sections.push('请直接回复你的说明。');
+  }
+
+  return {
+    text: sections.join('\n\n'),
+    replaceBase,
+    choice: choiceEntries.length === 1 ? choiceEntries[0] : null,
+  };
+}
+
+function appendCardsToText(baseText, cards = []) {
+  const base = String(baseText || '').trim();
+  const formatted = formatCards(cards, base);
+  if (!formatted.text) {
+    return { text: base, choice: null };
+  }
+  const merged = (base && !formatted.replaceBase)
+    ? `${base}\n\n${formatted.text}`
+    : formatted.text;
+  return { text: merged, choice: formatted.choice };
+}
+
+function formatAskDetails(ev) {
   const base = String(ev?.text || '').trim();
-  if (base) return base;
+  if (Array.isArray(ev?.cards) && ev.cards.length > 0) {
+    const res = appendCardsToText(base, ev.cards);
+    if (res.text) return res;
+  }
+
   const qs = Array.isArray(ev?.card?.questions) ? ev.card.questions : [];
-  const firstQ = qs[0]?.question || qs[0]?.text || '';
-  return firstQ ? `请在 Mira 助手窗口确认：${firstQ}` : 'Mira 助手正在等待你的确认，请在 Mira 聊天窗口回复。';
+  if (qs.length > 0) {
+    const parts = [];
+    const choiceEntries = [];
+    for (const q of qs) {
+      if (!q || typeof q !== 'object') continue;
+      const header = String(q.header || '').trim();
+      const question = String(q.question || q.text || '').trim();
+      const isMulti = Boolean(q.multiSelect || q.multi || q.multiple);
+      const { lines, parsedOptions } = formatChoiceOptionLines(q.options);
+      const qLines = [];
+      if (header) qLines.push(`【${header}】`);
+      if (question) {
+        qLines.push((isMulti && !/多选/.test(question)) ? `${question}（可多选）` : question);
+      }
+      if (lines.length) {
+        qLines.push(...lines);
+        choiceEntries.push({
+          title: header,
+          question,
+          multi: isMulti,
+          options: parsedOptions,
+        });
+      }
+      if (qLines.length) parts.push(qLines.join('\n'));
+    }
+    if (parts.length) {
+      if (choiceEntries.length === 1) {
+        parts.push(choiceEntries[0].multi
+          ? '请回复选项编号（可多选，如 1、2）或文字说明。'
+          : '请回复选项编号（如 1）或文字说明。');
+      } else if (choiceEntries.length > 1) {
+        parts.push('请按题回复对应选项编号或文字说明。');
+      }
+      const qBlock = parts.join('\n\n');
+      return {
+        text: base ? `${base}\n\n${qBlock}` : qBlock,
+        choice: choiceEntries.length === 1 ? choiceEntries[0] : null,
+      };
+    }
+  }
+
+  if (base) return { text: base, choice: null };
+  return { text: 'Mira 助手正在等待你的确认，请在 Mira 聊天窗口回复。', choice: null };
+}
+
+function formatAskText(ev) {
+  return formatAskDetails(ev).text;
 }
 
 function escapeRegExp(s) {
@@ -265,10 +643,11 @@ function formatChatDisplayPrompt(promptText, ctx = {}) {
   return `👤 ${sender} · ${scope}\n${body}`;
 }
 
-function isProductContext(ctx = {}) {
-  const agent = ctx?.agent;
-  if (!agent) return false;
-  return agent.role === 'product' || /(^|[-_])product([-_]|$)/i.test(String(agent.id || ''));
+function shouldRequirePublicTag(ctx = {}) {
+  if (typeof ctx?.agent?.reply?.requirePublicTag === 'boolean') return ctx.agent.reply.requirePublicTag;
+  if (typeof ctx?.delivery?.requirePublicTag === 'boolean') return ctx.delivery.requirePublicTag;
+  if (typeof ctx?.delivery?.isProductAgent === 'boolean') return ctx.delivery.isProductAgent;
+  return false;
 }
 
 function isInternalRelayEvent(ev, assistantUid) {
@@ -323,36 +702,6 @@ function resolveHandedEvent(ev, seenMessages, relayedReqSeqs, assistantUid) {
   return { kind: 'unknown' };
 }
 
-function stripBlockquotePrefix(s) {
-  return String(s || '')
-    .split('\n')
-    .map((line) => line.replace(/^\s*>\s?/, ''))
-    .join('\n')
-    .trim();
-}
-
-function truncateBeforeInternalTail(s) {
-  const lines = String(s || '').split('\n');
-  const stopRe = /^(?:#{1,6}\s+|[-=]{3,}\s*$|【\/群回复】|\[\/群回复\]|(?:内部提示|内部备注|内部说明|内部记录|登记要点|核查范围|需要你跟|需你跟|需确认|待办|后续动作|附注|说明|备注)(?:（[^）]*）|\([^)]*\))?\s*[：:])/i;
-  const kept = [];
-  for (const line of lines) {
-    const trimmed = line.trim();
-    if (kept.length > 0 && stopRe.test(trimmed)) break;
-    kept.push(line);
-  }
-  return stripBlockquotePrefix(kept.join('\n')).trim();
-}
-
-function extractExplicitPublicReply(raw) {
-  const text = String(raw || '').replace(/\r\n/g, '\n').trim();
-  if (!text) return '';
-  const tagged = /(?:【群回复】|\[群回复\])\s*([\s\S]*?)(?:【\/群回复】|\[\/群回复\]|$)/i.exec(text);
-  if (tagged && tagged[1].trim()) {
-    return truncateBeforeInternalTail(tagged[1]);
-  }
-  return '';
-}
-
 function extractPublicReply(raw) {
   const text = String(raw || '').replace(/\r\n/g, '\n').trim();
   if (!text) return '';
@@ -371,21 +720,22 @@ function extractPublicReply(raw) {
   return '';
 }
 
-function resolveBackgroundText(rawText, isProduct) {
+function resolveBackgroundText(rawText, requirePublicTag = false) {
   const publicReply = extractPublicReply(rawText);
   if (publicReply) return publicReply;
-  // 产品助手的后台报告若未标明对外回复，留在 Mira 后台，避免泄露内部任务 ID 或技术分析
-  if (isProduct) return '';
-  // 开发等非产品助手面向研发群，未标明对外回复时保持回推完整结果
+  // 开启 requirePublicTag 的助手若后台结果未标明对外回复，留在 Mira 后台，避免泄露内部记录
+  if (requirePublicTag) return '';
+  // 未开启时保持回推完整结果
   return String(rawText || '').trim();
 }
 
-function createChatEventTracker({ reqSeq, target, isProduct = false }) {
+function createChatEventTracker({ reqSeq, target, requirePublicTag = false }) {
   const dispatchedSeqs = new Set();
   const ownedDispatchSeqs = new Set();
   const relayedReqSeqs = new Set();
   const threadMessageSeqs = new Set();
   const seenMessages = new Map();
+  const pendingMainCards = [];
 
   function processEvent(ev) {
     if (!ev || typeof ev !== 'object') return null;
@@ -486,11 +836,16 @@ function createChatEventTracker({ reqSeq, target, isProduct = false }) {
     if (isBackgroundEvent) {
       const finalMarker = ev.kind === 'report'
         || cardType === 'task-end'
+        || cardType === 'ask'
         || (cardType === 'assist' && ['done', 'failed'].includes(String(ev.card?.state || '')));
       if (finalMarker) {
         const state = ev.state || ev.card?.state || 'done';
         const rawText = effectiveText;
         const sessionKey = String(ev.session || ev.card?.session || `${target.room}#${ev.seq}`);
+        const isAsking = state === 'asking' || cardType === 'ask' || hasCards;
+        const bgDispatchSeq = (Number.isFinite(recordSeq) && recordSeq > 0)
+          ? recordSeq
+          : (hasThread ? threadSeq : null);
         if (state === 'failed') {
           return {
             action: 'failed',
@@ -499,7 +854,26 @@ function createChatEventTracker({ reqSeq, target, isProduct = false }) {
             ev,
           };
         }
-        const resolvedText = resolveBackgroundText(rawText, isProduct);
+        let resolvedText = '';
+        let choice = null;
+        if (cardType === 'ask') {
+          if (requirePublicTag) {
+            resolvedText = resolveBackgroundText(rawText, requirePublicTag);
+          } else {
+            const askRes = formatAskDetails(ev);
+            resolvedText = askRes.text;
+            choice = askRes.choice;
+          }
+        } else {
+          const resolvedBase = resolveBackgroundText(rawText, requirePublicTag);
+          if (!requirePublicTag && hasCards) {
+            const withCards = appendCardsToText(resolvedBase, ev.cards);
+            resolvedText = withCards.text;
+            choice = withCards.choice;
+          } else {
+            resolvedText = resolvedBase;
+          }
+        }
         if (!resolvedText) {
           return {
             action: 'silent',
@@ -511,11 +885,21 @@ function createChatEventTracker({ reqSeq, target, isProduct = false }) {
         return {
           action: 'reply',
           text: resolvedText,
+          choice,
           taskId: sessionKey,
-          state: 'done',
+          state: isAsking ? 'asking' : 'done',
+          asking: isAsking,
+          dispatchSeq: bgDispatchSeq,
           ev,
         };
       }
+      return null;
+    }
+
+    // 4.5 主会话在最终 assist(done) 之前发出的独立交互卡片消息（无 ev.card、有 ev.cards、无 thread）：
+    //     先缓存其 cards，待紧随其后的 assist(done) 合并正文一起发往群聊，避免选项丢失。
+    if (!ev.card && hasCards && !hasThread && byAssistant && (repliesToReq || !Number.isFinite(Number(ev.reply)))) {
+      pendingMainCards.push(...ev.cards);
       return null;
     }
 
@@ -526,6 +910,7 @@ function createChatEventTracker({ reqSeq, target, isProduct = false }) {
       const sessionKey = String(ev.card?.session || `${target.room}#${ev.seq}`);
       const replyText = effectiveText;
       if (state === 'failed') {
+        pendingMainCards.length = 0;
         return {
           action: 'failed',
           error: replyText || 'Mira 助手处理失败',
@@ -533,21 +918,50 @@ function createChatEventTracker({ reqSeq, target, isProduct = false }) {
           ev,
         };
       }
-      // 主会话通过 card.told 把消息转交给了已有后台线程（例如重复反馈/补充信息）：
-      // 此时 ev.text 是内部转交提示，不发进群，登记对应线程并继续等待后台线程给出最终结果。
+      // 主会话通过 card.told 把消息转交给了已有后台线程（例如用户补充说明或确认卡片）：
+      // 此时 ev.text 是内部转交提示，不发进群；交由外层转入（或续期）持久化后台监听，避免阻塞队列及重启丢结果。
       const toldList = Array.isArray(ev.card?.told) ? ev.card.told : [];
       if (toldList.length > 0) {
+        pendingMainCards.length = 0;
+        const toldSeqs = [];
         for (const item of toldList) {
           const tSeq = Number(item?.seq);
-          if (Number.isFinite(tSeq) && tSeq > 0) dispatchedSeqs.add(tSeq);
+          if (Number.isFinite(tSeq) && tSeq > 0) {
+            dispatchedSeqs.add(tSeq);
+            toldSeqs.push(tSeq);
+          }
+        }
+        if (toldSeqs.length > 0) {
+          return {
+            action: 'told',
+            dispatchSeq: toldSeqs[0],
+            toldSeqs,
+            taskId: sessionKey,
+            ev,
+          };
         }
         return null;
       }
       if (state === 'done') {
         const extracted = extractPublicReply(replyText);
+        const mergedCards = dedupeCards([...pendingMainCards, ...(hasCards ? ev.cards : [])]);
+        pendingMainCards.length = 0;
+        if (!requirePublicTag && !extracted && mergedCards.length > 0) {
+          const withCards = appendCardsToText(replyText, mergedCards);
+          return {
+            action: 'reply',
+            text: withCards.text,
+            choice: withCards.choice,
+            taskId: sessionKey,
+            state: withCards.choice ? 'asking' : 'done',
+            asking: Boolean(withCards.choice),
+            ev,
+          };
+        }
         return {
           action: 'reply',
           text: extracted || replyText,
+          choice: null,
           taskId: sessionKey,
           state: 'done',
           ev,
@@ -557,9 +971,12 @@ function createChatEventTracker({ reqSeq, target, isProduct = false }) {
 
     // 6. 助手发起了需要人工确认的 ask 卡片
     if (cardType === 'ask' && byAssistant && (inDispatchedThread || repliesToReq || !Number.isFinite(Number(ev.reply)))) {
+      const askRes = formatAskDetails(ev);
       return {
         action: 'asking',
-        text: formatAskText(ev),
+        text: askRes.text,
+        choice: askRes.choice,
+        dispatchSeq: hasThread ? threadSeq : null,
         taskId: String(ev.card?.session || `${target.room}#${ev.seq}`),
         ev,
       };
@@ -586,16 +1003,48 @@ function createChatEventTracker({ reqSeq, target, isProduct = false }) {
   return { processEvent, dispatchedSeqs, ownedDispatchSeqs, relayedReqSeqs };
 }
 
-function createBackgroundWatchTracker({ dispatchSeq, reqSeq, target, isProduct = false }) {
+function createBackgroundWatchTracker({
+  dispatchSeq,
+  reqSeq,
+  target,
+  requirePublicTag = false,
+  initialPushedReplies = [],
+  initialPushedCount = 0,
+  initialPendingHanded = false,
+  initialPendingChoice = null,
+}) {
   const threadMessageSeqs = new Set();
   if (Number.isFinite(Number(dispatchSeq)) && Number(dispatchSeq) > 0) {
     threadMessageSeqs.add(Number(dispatchSeq));
   }
   const relayedReqSeqs = new Set();
   const seenMessages = new Map();
-  const pushedReplies = new Set();
-  let pushedCount = 0;
-  let pendingHanded = false;
+  const pushedReplies = new Set(Array.isArray(initialPushedReplies) ? initialPushedReplies.filter(Boolean) : []);
+  let pushedCount = Math.max(Number(initialPushedCount) || 0, pushedReplies.size);
+  let pendingHanded = Boolean(initialPendingHanded);
+  let pendingChoice = initialPendingChoice && Array.isArray(initialPendingChoice.options) ? initialPendingChoice : null;
+  let currentReqSeq = Number(reqSeq) || 0;
+
+  function updateReqSeq(nextReqSeq) {
+    const n = Number(nextReqSeq);
+    if (Number.isFinite(n) && n > 0) currentReqSeq = n;
+  }
+
+  function updatePendingChoice(nextChoice) {
+    pendingChoice = (nextChoice && Array.isArray(nextChoice.options) && nextChoice.options.length > 0)
+      ? nextChoice
+      : null;
+  }
+
+  function snapshot() {
+    return {
+      reqSeq: currentReqSeq,
+      pushedReplies: [...pushedReplies].slice(-MAX_PERSISTED_PUSHED_REPLIES),
+      pushedCount,
+      pendingHanded,
+      pendingChoice,
+    };
+  }
 
   function processEvent(ev) {
     if (!ev || typeof ev !== 'object') return null;
@@ -634,7 +1083,7 @@ function createBackgroundWatchTracker({ dispatchSeq, reqSeq, target, isProduct =
     }
 
     const cardType = ev.card?.type || '';
-    const repliesToReq = matchesRequest(ev, reqSeq);
+    const repliesToReq = matchesRequest(ev, currentReqSeq);
     const inDispatchedThread = Number(ev.thread) === dispatchSeq;
     const recordSeq = Number(ev.card?.record);
     const matchesTaskEnd = cardType === 'task-end' && (
@@ -666,8 +1115,12 @@ function createBackgroundWatchTracker({ dispatchSeq, reqSeq, target, isProduct =
 
     if (!belongsToThread) return null;
 
-    // 3. 进度/taken/card-reply 等中间状态：保活继续监听
-    if (ev.progress || isCardReplyToThread || (cardType === 'assist' && ev.card?.state === 'taken')) {
+    // 3. 进度/taken/card-reply 等中间状态：保活继续监听（用户在 Mira 点了卡片则清理待选缓存）
+    if (isCardReplyToThread) {
+      pendingChoice = null;
+      return { touched: true, clearChoice: true };
+    }
+    if (ev.progress || (cardType === 'assist' && ev.card?.state === 'taken')) {
       return { touched: true };
     }
 
@@ -687,19 +1140,28 @@ function createBackgroundWatchTracker({ dispatchSeq, reqSeq, target, isProduct =
 
     const finalMarker = ev.kind === 'report'
       || cardType === 'task-end'
+      || cardType === 'ask'
       || (cardType === 'assist' && ['done', 'failed'].includes(String(ev.card?.state || '')));
     if (!finalMarker) return { touched: true };
 
     const state = ev.state || ev.card?.state || 'done';
     if (state === 'failed') {
+      pendingChoice = null;
       return {
         failed: effectiveText || 'Mira 派发任务执行失败',
         done: true,
         touched: true,
+        clearChoice: true,
       };
     }
 
-    const isAsking = state === 'asking' || (Array.isArray(ev.cards) && ev.cards.length > 0);
+    const hasCards = Array.isArray(ev.cards) && ev.cards.length > 0;
+    const isAsking = state === 'asking' || cardType === 'ask' || hasCards;
+    // 派发线程中，每轮都会先出线程内 assist(done)，紧接着才出带权威状态的 task-end(asking|done)。
+    // 因此只有 task-end(done) / report / handedAnswer（且不在 asking / 跨助手交接中）才真正结束监听；
+    // assist(done) 发完结果后继续等待紧随其后的 task-end，避免在 asking 轮次提前退出导致后续最终结果漏推。
+    const isAuthoritativeEnd = cardType === 'task-end' || ev.kind === 'report' || handedAnswer;
+
     // 被交接的助手（或包含 doer 的 task-end）完成时，清除 pendingHanded
     if (pendingHanded) {
       const completedByOther = Boolean(ev.by && ev.by !== target.assistantUid && cardType === 'assist' && state === 'done');
@@ -709,18 +1171,47 @@ function createBackgroundWatchTracker({ dispatchSeq, reqSeq, target, isProduct =
       }
     }
 
-    const publicReply = resolveBackgroundText(effectiveText, isProduct);
+    let publicReply = '';
+    let emitChoice = null;
+    if (cardType === 'ask') {
+      if (requirePublicTag) {
+        publicReply = resolveBackgroundText(effectiveText, requirePublicTag);
+      } else {
+        const askRes = formatAskDetails(ev);
+        publicReply = askRes.text;
+        emitChoice = askRes.choice;
+      }
+    } else {
+      const baseReply = resolveBackgroundText(effectiveText, requirePublicTag);
+      if (!requirePublicTag && hasCards) {
+        const withCards = appendCardsToText(baseReply, ev.cards);
+        publicReply = withCards.text;
+        emitChoice = withCards.choice;
+      } else {
+        publicReply = baseReply;
+      }
+    }
+
+    const isDone = !pendingHanded && !isAsking && isAuthoritativeEnd && state === 'done';
+    if (emitChoice) {
+      pendingChoice = emitChoice;
+    } else if (isDone) {
+      pendingChoice = null;
+    }
+
     if (publicReply && !pushedReplies.has(publicReply)) {
       pushedReplies.add(publicReply);
       pushedCount += 1;
       return {
         emit: {
           text: publicReply,
+          choice: emitChoice,
+          state: isAsking ? 'asking' : 'done',
           taskId: String(ev.session || ev.card?.session || `${target.room}#${ev.seq}`),
           ev,
         },
-        // 交接还在进行时不退出；否则成功发出本轮对外回复后结束监听（单轮常规任务直接收尾）
-        done: !pendingHanded,
+        done: isDone,
+        clearChoice: isDone,
         touched: true,
       };
     }
@@ -728,9 +1219,9 @@ function createBackgroundWatchTracker({ dispatchSeq, reqSeq, target, isProduct =
     // 本轮没有新的对外回复：
     // - 若是 asking（等待人工在 Mira 点卡片确认）或仍在跨助手交接中，绝不退出；
     // - 若整条线程尚未给群发过任何真正结果（pushedCount === 0），也继续守着等待后续轮次；
-    // - 若之前已经通过 edit 发出过【群回复】，且收到最终 task-end(done) 或 handed 交卷结单且无交接待完成，则干净结束。
-    if (!isAsking && !pendingHanded && state === 'done' && pushedCount > 0 && (cardType === 'task-end' || handedAnswer)) {
-      return { done: true, touched: true };
+    // - 若之前已通过 edit 或前序 assist(done) 发出过结果，且收到最终 task-end(done) / handed 交卷结单且无交接待完成，则干净结束。
+    if (isDone && pushedCount > 0) {
+      return { done: true, clearChoice: true, touched: true };
     }
     return {
       suppressed: !publicReply && pushedCount === 0,
@@ -739,70 +1230,202 @@ function createBackgroundWatchTracker({ dispatchSeq, reqSeq, target, isProduct =
     };
   }
 
-  return { processEvent, threadMessageSeqs, pushedReplies };
+  return { processEvent, updateReqSeq, updatePendingChoice, snapshot, threadMessageSeqs, pushedReplies };
 }
 
-// dispatch 的 said 会先回群；后台任务继续在独立监听中等待，支持多轮卡片确认、跨助手交接与 edit【群回复】捕获。
-async function watchDispatchedChat({ cliPath, target, config, file, isCmdShim, afterSeq: initialAfterSeq, dispatchSeq, reqSeq, deadline, ctx }) {
-  const isProduct = isProductContext(ctx);
-  let afterSeq = initialAfterSeq;
-  let lastStderr = '';
-  const tracker = createBackgroundWatchTracker({ dispatchSeq, reqSeq, target, isProduct });
+// 统一确保 room#dispatchSeq 在进程内仅有一个后台监听循环，并持久化到 core/data/mira-watches.json，
+// 既防 dispatch/told/asking 重复监听双推，也支持服务重启后自动从上次 afterSeq 续听补推。
+function ensureBackgroundWatch({
+  cliPath,
+  target,
+  config,
+  file,
+  isCmdShim,
+  afterSeq: initialAfterSeq,
+  dispatchSeq,
+  reqSeq,
+  deadline,
+  ctx,
+  initialPushedReplies = [],
+  initialPushedCount = 0,
+  initialPendingHanded = false,
+  initialPendingChoice = null,
+  createdAt = Date.now(),
+  hardDeadline: presetHardDeadline = null,
+}) {
+  const dSeq = Number(dispatchSeq);
+  if (!target?.room || !Number.isFinite(dSeq) || dSeq <= 0) return null;
 
+  const key = `${target.room}#${dSeq}`;
+  const storeFile = resolveWatchStoreFile(config);
   const now0 = Date.now();
-  const baseTimeout = Math.max(30000, deadline - now0);
+  const baseTimeout = Math.max(30000, (Number(deadline) || (now0 + 900000)) - now0);
   const idleWindowMs = Math.max(baseTimeout, Number(config.miraBackgroundIdleMs || process.env.MIRA_BACKGROUND_IDLE_MS) || 30 * 60 * 1000);
   const maxWindowMs = Math.max(idleWindowMs, Number(config.miraBackgroundMaxMs || process.env.MIRA_BACKGROUND_MAX_MS) || 2 * 60 * 60 * 1000);
-  const hardDeadline = now0 + maxWindowMs;
-  let activeDeadline = Math.min(hardDeadline, now0 + idleWindowMs);
-  let loggedSuppressed = false;
 
-  while (Date.now() < activeDeadline) {
-    const remainSec = Math.max(1, Math.min(30, Math.ceil((activeDeadline - Date.now()) / 1000)));
-    const waitArgs = ['chat', 'wait', target.room];
-    if (target.asUid) waitArgs.push('--as', target.asUid);
-    waitArgs.push('--after', String(afterSeq), '--timeout', String(remainSec), '--format', 'jsonl');
-    const waitRes = await spawnCapture(cliPath, waitArgs, {
-      cwd: config.agentCwd || process.cwd(),
-      shell: isCmdShim,
-      timeoutMs: (remainSec + 15) * 1000,
-      label: 'mirasim-chat-background-wait',
-    });
-    if (waitRes.stderr) lastStderr = waitRes.stderr;
-    if (waitRes.timedOut || waitRes.code === 2) continue;
-    if (waitRes.code !== 0) {
-      console.log(`[Mira后台结果监听失败] ${String(waitRes.stderr || waitRes.stdout || waitRes.error || '').trim().slice(-300)}`);
-      return;
-    }
-
-    for (const ev of parseJsonLines(waitRes.stdout)) {
-      if (Number.isFinite(Number(ev.seq)) && Number(ev.seq) > afterSeq) afterSeq = Number(ev.seq);
-      const step = tracker.processEvent(ev);
-      if (!step) continue;
-
-      if (step.touched) {
-        activeDeadline = Math.min(hardDeadline, Date.now() + idleWindowMs);
-      }
-      if (step.failed) {
-        console.log(`[Mira后台任务失败] ${step.failed.slice(-300)}`);
-        return;
-      }
-      if (step.suppressed && !loggedSuppressed) {
-        loggedSuppressed = true;
-        console.log(`[Mira后台中间结果未回群] 线程 #${dispatchSeq} 本轮未含「【群回复】」标记，已留在 Mira 并继续监听后续进展。`);
-      }
-      if (step.emit && typeof ctx.onBackgroundReply === 'function') {
-        await ctx.onBackgroundReply({
-          text: step.emit.text,
-          taskId: step.emit.taskId,
-          state: 'done',
-          promptFile: file,
-        });
-      }
-      if (step.done) return;
-    }
+  const watchChatId = ctx?.chatId || ctx?.delivery?.chatId || '';
+  const watchSenderId = ctx?.senderId || ctx?.delivery?.senderId || '';
+  if (initialPendingChoice) {
+    rememberPendingChoice(target.room, watchChatId, initialPendingChoice, dSeq, watchSenderId);
   }
-  console.log(`[Mira后台结果监听结束/超时] room=${target.room} dispatch=${dispatchSeq}${lastStderr ? ` ${String(lastStderr).trim().slice(-200)}` : ''}`);
+
+  const existing = activeWatches.get(key);
+  if (existing) {
+    existing.ctx = ctx || existing.ctx;
+    existing.file = file || existing.file;
+    existing.delivery = buildDeliverySnapshot(ctx, file) || existing.delivery;
+    if (Array.isArray(initialPushedReplies)) {
+      for (const t of initialPushedReplies) {
+        if (t) existing.tracker.pushedReplies.add(t);
+      }
+    }
+    if (initialPendingChoice && typeof existing.tracker.updatePendingChoice === 'function') {
+      existing.tracker.updatePendingChoice(initialPendingChoice);
+    }
+    existing.tracker.updateReqSeq(reqSeq);
+    existing.hardDeadline = Math.max(existing.hardDeadline, now0 + maxWindowMs);
+    existing.activeDeadline = Math.min(existing.hardDeadline, now0 + idleWindowMs);
+    existing.persist();
+    console.log(`[Mira后台监听续期] key=${key} reqSeq=${reqSeq} afterSeq=${existing.afterSeq}`);
+    return existing.promise;
+  }
+
+  const requirePublicTag = shouldRequirePublicTag(ctx);
+  const tracker = createBackgroundWatchTracker({
+    dispatchSeq: dSeq,
+    reqSeq,
+    target,
+    requirePublicTag,
+    initialPushedReplies,
+    initialPushedCount,
+    initialPendingHanded,
+    initialPendingChoice,
+  });
+
+  const hardDeadline = (Number.isFinite(Number(presetHardDeadline)) && Number(presetHardDeadline) > now0)
+    ? Number(presetHardDeadline)
+    : (now0 + maxWindowMs);
+
+  const stateObj = {
+    key,
+    afterSeq: Math.max(0, Number(initialAfterSeq) || 0),
+    activeDeadline: Math.min(hardDeadline, now0 + idleWindowMs),
+    hardDeadline,
+    ctx,
+    file,
+    delivery: buildDeliverySnapshot(ctx, file),
+    tracker,
+    persist() {
+      const snap = tracker.snapshot();
+      upsertPersistedWatch(storeFile, {
+        key,
+        room: target.room,
+        assistant: target.assistant || '',
+        assistantUid: target.assistantUid || '',
+        asUid: target.asUid || '',
+        chatDir: target.chatDir || '',
+        dispatchSeq: dSeq,
+        reqSeq: snap.reqSeq,
+        afterSeq: stateObj.afterSeq,
+        requirePublicTag,
+        pushedReplies: snap.pushedReplies,
+        pushedCount: snap.pushedCount,
+        pendingHanded: snap.pendingHanded,
+        pendingChoice: snap.pendingChoice,
+        delivery: stateObj.delivery,
+        createdAt,
+        updatedAt: Date.now(),
+        hardDeadline: stateObj.hardDeadline,
+      });
+    },
+    promise: null,
+  };
+
+  stateObj.persist();
+  activeWatches.set(key, stateObj);
+
+  const runLoop = async () => {
+    let lastStderr = '';
+    let loggedSuppressed = false;
+    try {
+      while (Date.now() < stateObj.activeDeadline) {
+        const remainSec = Math.max(1, Math.min(30, Math.ceil((stateObj.activeDeadline - Date.now()) / 1000)));
+        const waitArgs = ['chat', 'wait', target.room];
+        if (target.asUid) waitArgs.push('--as', target.asUid);
+        waitArgs.push('--after', String(stateObj.afterSeq), '--timeout', String(remainSec), '--format', 'jsonl');
+        const waitRes = await spawnCapture(cliPath, waitArgs, {
+          cwd: config.agentCwd || process.cwd(),
+          shell: isCmdShim,
+          timeoutMs: (remainSec + 15) * 1000,
+          label: 'mirasim-chat-background-wait',
+        });
+        if (waitRes.stderr) lastStderr = waitRes.stderr;
+        if (waitRes.timedOut || waitRes.code === 2) continue;
+        if (waitRes.code !== 0) {
+          console.log(`[Mira后台结果监听失败] ${String(waitRes.stderr || waitRes.stdout || waitRes.error || '').trim().slice(-300)}`);
+          return;
+        }
+
+        let seqAdvanced = false;
+        for (const ev of parseJsonLines(waitRes.stdout)) {
+          if (Number.isFinite(Number(ev.seq)) && Number(ev.seq) > stateObj.afterSeq) {
+            stateObj.afterSeq = Number(ev.seq);
+            seqAdvanced = true;
+          }
+          const step = tracker.processEvent(ev);
+          if (!step) continue;
+
+          const curChatId = stateObj.delivery?.chatId || stateObj.ctx?.chatId || '';
+          const curSenderId = stateObj.delivery?.senderId || stateObj.ctx?.senderId || '';
+          if (step.touched) {
+            stateObj.activeDeadline = Math.min(stateObj.hardDeadline, Date.now() + idleWindowMs);
+          }
+          if (step.clearChoice) {
+            clearPendingChoice(target.room, curChatId, dSeq, curSenderId);
+          }
+          if (step.failed) {
+            console.log(`[Mira后台任务失败] ${step.failed.slice(-300)}`);
+            return;
+          }
+          if (step.suppressed && !loggedSuppressed) {
+            loggedSuppressed = true;
+            console.log(`[Mira后台中间结果未回群] 线程 #${dSeq} 本轮未含「【群回复】」标记，已留在 Mira 并继续监听后续进展。`);
+          }
+          if (step.emit) {
+            if (step.emit.choice) {
+              rememberPendingChoice(target.room, curChatId, step.emit.choice, dSeq, curSenderId);
+            }
+            if (typeof stateObj.ctx?.onBackgroundReply === 'function') {
+              await stateObj.ctx.onBackgroundReply({
+                text: step.emit.text,
+                taskId: step.emit.taskId,
+                state: step.emit.state || 'done',
+                promptFile: stateObj.file,
+              });
+            }
+          }
+          if (step.done) return;
+          stateObj.persist();
+        }
+        if (seqAdvanced) stateObj.persist();
+      }
+      console.log(`[Mira后台结果监听结束/超时] room=${target.room} dispatch=${dSeq}${lastStderr ? ` ${String(lastStderr).trim().slice(-200)}` : ''}`);
+    } finally {
+      clearPendingChoice(
+        target.room,
+        stateObj.delivery?.chatId || stateObj.ctx?.chatId || '',
+        dSeq,
+        stateObj.delivery?.senderId || stateObj.ctx?.senderId || ''
+      );
+      activeWatches.delete(key);
+      removePersistedWatch(storeFile, key);
+    }
+  };
+
+  stateObj.promise = runLoop().catch((error) => {
+    console.log(`[Mira后台结果监听异常] ${error.message}`);
+  });
+  return stateObj.promise;
 }
 
 // ---------- chat 模式：直接往 Mira 助手聊天窗口发消息并阻塞等待回复 ----------
@@ -826,11 +1449,21 @@ async function runInChatMode(cliPath, promptText, file, images, config, ctx = {}
   for (const f of attachFiles) postArgs.push('--file', f);
   postArgs.push('-', '--json');
 
+  const choiceKey = makeChoiceKey(target.room, ctx?.chatId, ctx?.senderId);
+  const pendingChoice = choiceKey ? pendingChoices.get(choiceKey) : null;
+  const choiceHint = resolveChoiceReplyAnnotation(ctx?.question, pendingChoice);
+  let outgoingText = formatChatDisplayPrompt(promptText, ctx);
+  if (choiceHint) {
+    outgoingText = `${outgoingText}\n\n${choiceHint}`;
+    pendingChoices.delete(choiceKey);
+    clearActiveWatchPendingChoice(target.room, ctx?.chatId, ctx?.senderId);
+  }
+
   const postRes = await spawnCapture(cliPath, postArgs, {
     cwd: config.agentCwd || process.cwd(),
     shell: isCmdShim,
     timeoutMs: 30000,
-    stdinText: neutralizeChatMentions(formatChatDisplayPrompt(promptText, ctx), target.chatDir),
+    stdinText: neutralizeChatMentions(outgoingText, target.chatDir),
     label: 'mirasim-chat-post',
   });
 
@@ -864,7 +1497,7 @@ async function runInChatMode(cliPath, promptText, file, images, config, ctx = {}
   const tracker = createChatEventTracker({
     reqSeq,
     target,
-    isProduct: isProductContext(ctx),
+    requirePublicTag: shouldRequirePublicTag(ctx),
   });
 
   while (Date.now() < deadline) {
@@ -906,10 +1539,10 @@ async function runInChatMode(cliPath, promptText, file, images, config, ctx = {}
 
       if (outcome.action === 'dispatched') {
         if (typeof ctx.onBackgroundReply === 'function') {
-          watchDispatchedChat({
+          ensureBackgroundWatch({
             cliPath, target, config, file, isCmdShim,
             afterSeq, dispatchSeq: outcome.dispatchSeq, reqSeq, deadline, ctx,
-          }).catch((error) => console.log(`[Mira后台结果监听异常] ${error.message}`));
+          });
         }
         return {
           ok: true,
@@ -922,6 +1555,28 @@ async function runInChatMode(cliPath, promptText, file, images, config, ctx = {}
           stderr: lastStderr,
           promptFile: file,
         };
+      }
+
+      if (outcome.action === 'told') {
+        if (typeof ctx.onBackgroundReply === 'function') {
+          ensureBackgroundWatch({
+            cliPath, target, config, file, isCmdShim,
+            afterSeq: reqSeq, dispatchSeq: outcome.dispatchSeq, reqSeq, deadline, ctx,
+          });
+          return {
+            ok: true,
+            error: null,
+            text: '',
+            silent: true,
+            taskId: outcome.taskId,
+            state: 'told',
+            contextTokens: null,
+            stdout: JSON.stringify(outcome.ev),
+            stderr: lastStderr,
+            promptFile: file,
+          };
+        }
+        continue;
       }
 
       if (outcome.action === 'failed') {
@@ -937,6 +1592,26 @@ async function runInChatMode(cliPath, promptText, file, images, config, ctx = {}
       }
 
       if (outcome.action === 'asking') {
+        if (outcome.choice) {
+          rememberPendingChoice(target.room, ctx?.chatId, outcome.choice, outcome.dispatchSeq, ctx?.senderId);
+        }
+        if (outcome.dispatchSeq && typeof ctx.onBackgroundReply === 'function') {
+          ensureBackgroundWatch({
+            cliPath,
+            target,
+            config,
+            file,
+            isCmdShim,
+            afterSeq,
+            dispatchSeq: outcome.dispatchSeq,
+            reqSeq,
+            deadline,
+            ctx,
+            initialPushedReplies: outcome.text ? [outcome.text] : [],
+            initialPushedCount: outcome.text ? 1 : 0,
+            initialPendingChoice: outcome.choice || null,
+          });
+        }
         return {
           ok: true,
           error: null,
@@ -967,6 +1642,26 @@ async function runInChatMode(cliPath, promptText, file, images, config, ctx = {}
       }
 
       if (outcome.action === 'reply') {
+        if (outcome.choice) {
+          rememberPendingChoice(target.room, ctx?.chatId, outcome.choice, outcome.dispatchSeq, ctx?.senderId);
+        }
+        if (outcome.asking && outcome.dispatchSeq && typeof ctx.onBackgroundReply === 'function') {
+          ensureBackgroundWatch({
+            cliPath,
+            target,
+            config,
+            file,
+            isCmdShim,
+            afterSeq,
+            dispatchSeq: outcome.dispatchSeq,
+            reqSeq,
+            deadline,
+            ctx,
+            initialPushedReplies: outcome.text ? [outcome.text] : [],
+            initialPushedCount: outcome.text ? 1 : 0,
+            initialPendingChoice: outcome.choice || null,
+          });
+        }
         return {
           ok: Boolean(outcome.text),
           error: outcome.text ? null : 'Mira 助手未返回文本内容',
@@ -1125,9 +1820,105 @@ module.exports = {
     extractExplicitPublicReply,
     extractPublicReply,
     resolveBackgroundText,
+    formatCards,
+    appendCardsToText,
+    formatAskDetails,
+    formatAskText,
+    parseChoiceIndices,
+    resolveChoiceReplyAnnotation,
+    rememberPendingChoice,
+    clearPendingChoice,
+    makeChoiceKey,
+    pendingChoices,
     isInternalRelayEvent,
     createChatEventTracker,
     createBackgroundWatchTracker,
+    resolveWatchStoreFile,
+    loadPersistedWatches,
+    upsertPersistedWatch,
+    removePersistedWatch,
+    ensureBackgroundWatch,
+    activeWatches,
+  },
+
+  // 服务重启后自动恢复尚未完成的 Mira 后台线程监听，防止重启期间或重启后完成的任务结果漏推
+  async resume(config = {}, runtime = {}) {
+    const storeFile = resolveWatchStoreFile(config);
+    if (!storeFile || !fs.existsSync(storeFile)) return { resumed: 0, pruned: 0 };
+    const cliPath = resolveMiraCli(config);
+    if (!cliPath) return { resumed: 0, pruned: 0 };
+    if (typeof runtime?.deliverBackgroundReply !== 'function') return { resumed: 0, pruned: 0 };
+
+    const all = loadPersistedWatches(storeFile);
+    const entries = Object.values(all);
+    if (!entries.length) return { resumed: 0, pruned: 0 };
+
+    const now = Date.now();
+    const isCmdShim = process.platform === 'win32' && /\.(cmd|bat)$/i.test(cliPath);
+    let resumed = 0;
+    let pruned = 0;
+
+    for (const entry of entries) {
+      const key = entry?.key;
+      const hardDeadline = Number(entry?.hardDeadline) || 0;
+      if (!key || !entry?.room || !entry?.dispatchSeq || !entry?.delivery?.channel || !entry?.delivery?.chatId || (hardDeadline > 0 && hardDeadline <= now)) {
+        if (key) removePersistedWatch(storeFile, key);
+        pruned += 1;
+        continue;
+      }
+
+      const agent = (entry.delivery.agentId && runtime.agentManager && typeof runtime.agentManager.getById === 'function')
+        ? runtime.agentManager.getById(entry.delivery.agentId)
+        : null;
+      const effCfg = agent && agent.overrides ? { ...config, ...agent.overrides } : config;
+      const target = {
+        assistant: entry.assistant || '',
+        assistantUid: entry.assistantUid || normalizeAssistantUid(entry.assistant || ''),
+        room: entry.room,
+        asUid: entry.asUid || '',
+        chatDir: entry.chatDir || resolveChatDir(effCfg),
+      };
+      const delivery = {
+        ...entry.delivery,
+        requirePublicTag: typeof entry.delivery?.requirePublicTag === 'boolean'
+          ? entry.delivery.requirePublicTag
+          : Boolean(entry.requirePublicTag ?? entry.isProduct ?? entry.delivery?.isProductAgent),
+      };
+      const ctx = {
+        channel: delivery.channel,
+        chatId: delivery.chatId,
+        senderId: delivery.senderId || '',
+        senderName: delivery.senderName || '',
+        agent,
+        delivery,
+        onBackgroundReply: (background) => runtime.deliverBackgroundReply(delivery, background),
+      };
+
+      ensureBackgroundWatch({
+        cliPath,
+        target,
+        config: effCfg,
+        file: delivery.promptFile || null,
+        isCmdShim,
+        afterSeq: Number(entry.afterSeq) || 0,
+        dispatchSeq: Number(entry.dispatchSeq),
+        reqSeq: Number(entry.reqSeq) || 0,
+        deadline: now + (Number(effCfg.agentTimeoutMs) || 900000),
+        ctx,
+        initialPushedReplies: Array.isArray(entry.pushedReplies) ? entry.pushedReplies : [],
+        initialPushedCount: Number(entry.pushedCount) || 0,
+        initialPendingHanded: Boolean(entry.pendingHanded),
+        initialPendingChoice: entry.pendingChoice || null,
+        createdAt: Number(entry.createdAt) || now,
+        hardDeadline,
+      });
+      resumed += 1;
+    }
+
+    if (resumed || pruned) {
+      console.log(`[Mira监听恢复] 启动恢复 ${resumed} 条进行中后台任务监听${pruned ? `（清理过期 ${pruned} 条）` : ''}`);
+    }
+    return { resumed, pruned };
   },
 
   describe(config = {}) {

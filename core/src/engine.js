@@ -1,42 +1,14 @@
 const path = require('node:path');
-const { appendJsonl, plainify, buildQuoteSummary } = require('./utils');
+const { appendJsonl, plainify, extractExplicitPublicReply, buildQuoteSummary } = require('./utils');
 
 const STATUS_KEYWORDS = ['/status', '当前状态', '状态'];
 const CLEAR_KEYWORDS = ['/clear', '取消排队', '清空队列'];
 
-function isProductAgentConfig(agent) {
-  return Boolean(agent && (agent.role === 'product' || /(^|[-_])product([-_]|$)/i.test(String(agent.id || ''))));
-}
-
-// 产品助手面向客户群：只保留给客户的简明纯文本，过滤内部字段行并做长度保护。
-// 注意：只处理最终发到群里的文本，后台任务/Mira 内部输出不受此限制。
-function formatProductReply(raw, maxChars = 200) {
-  let text = plainify(String(raw || ''));
-  const internalLine = /^(来源|发送人|原话|所属项目|需查清|待办|分析|思考过程|核查范围|内部备注|任务说明)[：:]|^👤\s|^\[OA(?:群|私聊)消息\]|^\[所属项目\]|^\[最近群聊\]/;
-  // 保留空行作为段落边界，仅过滤内部字段行
-  const kept = [];
-  for (const rawLine of text.split('\n')) {
-    const line = rawLine.trim();
-    if (!line) {
-      if (kept.length && kept[kept.length - 1] !== '') kept.push('');
-      continue;
-    }
-    if (internalLine.test(line)) continue;
-    kept.push(line);
-  }
-  text = kept.join('\n').replace(/\n{3,}/g, '\n\n').trim();
-  // 有分段时优先只保留第一段（通常是给客户的结论摘要，后续长技术细节不发群）
-  const paragraphs = text.split(/\n\s*\n+/).map((s) => s.replace(/\s+/g, ' ').trim()).filter(Boolean);
-  if (paragraphs.length) text = paragraphs[0];
-  else text = text.replace(/\s+/g, ' ').trim();
-  if (text.length <= maxChars) return text;
-  const slice = text.slice(0, maxChars);
-  let cut = -1;
-  for (const ch of ['。', '！', '？', '!', '?', '；', ';']) {
-    cut = Math.max(cut, slice.lastIndexOf(ch));
-  }
-  if (cut >= Math.floor(maxChars * 0.4)) return slice.slice(0, cut + 1);
-  return `${slice.replace(/[，,、\s]+$/, '')}…`;
+function formatChannelReply(raw, chCaps = {}) {
+  const explicit = extractExplicitPublicReply(raw);
+  const text = explicit || String(raw || '').trim();
+  if (!text) return '';
+  return chCaps.markdown ? text : plainify(text);
 }
 
 function createEngine({ config, storage, groupManager, agentManager, taskRegistry, lockManager, promptBuilder, backendRunner, channelRegistry, runtimeHost }) {
@@ -348,6 +320,56 @@ function createEngine({ config, storage, groupManager, agentManager, taskRegistr
     return lines.join('\n');
   }
 
+  async function deliverBackgroundReply(delivery = {}, background = {}) {
+    const channel = String(delivery.channel || '').trim();
+    const chatId = String(delivery.chatId || '').trim();
+    if (!channel || !chatId) return { pushed: false, error: 'missing channel/chatId' };
+
+    const ch = channelRegistry.get(channel);
+    const chCaps = ch?.capabilities || {};
+    const backgroundAnswer = formatChannelReply(background.text || '', chCaps);
+    if (!backgroundAnswer) return { pushed: false, skipped: true };
+
+    let backgroundPushed = false;
+    let backgroundPushError = null;
+    try {
+      if (config.pushEnabled) {
+        await sendViaChannel(channel, {
+          chatId,
+          text: backgroundAnswer,
+          atUsers: Array.isArray(delivery.atUsers) ? delivery.atUsers : [],
+          replyMsgId: delivery.replyMsgId || '',
+          markdown: Boolean(chCaps.markdown),
+          meta: { ...(delivery.meta || {}), suppressReceipt: true },
+        });
+        backgroundPushed = true;
+      }
+    } catch (e) {
+      backgroundPushError = e.message;
+      console.log(`[后台结果回推失败] 通道=${channel} 群=${chatId} ${e.message}`);
+    }
+    appendJsonl(config.replyLog, {
+      time: new Date().toISOString(),
+      channel,
+      scid: chatId,
+      from: delivery.senderId || '',
+      question: delivery.question || '',
+      answer: backgroundAnswer,
+      state: background.state === 'asking' ? 'background-asking' : 'background-done',
+      taskId: background.taskId || null,
+      agentError: null,
+      pushed: backgroundPushed,
+      pushError: backgroundPushError,
+      pushEnabled: config.pushEnabled,
+      promptFile: background.promptFile || delivery.promptFile || null,
+      receiptSent: false,
+      receiptError: null,
+    });
+    console.log(`[后台回答] ${backgroundAnswer}`);
+    console.log(`[后台已回推] ${backgroundPushed}${backgroundPushError ? ` (${backgroundPushError})` : ''}`);
+    return { pushed: backgroundPushed, error: backgroundPushError };
+  }
+
   async function handleJob(job) {
     const {
       channel,
@@ -418,11 +440,12 @@ function createEngine({ config, storage, groupManager, agentManager, taskRegistr
       files,
       ref,
       delegate,
+      agent,
     });
     const groupCtx = groupManager.resolveGroupContext(chatId, channel);
-    // 注入托管 Worktree 上下文（仅开发类 Agent 需要；产品助手等不涉及代码修改的角色不注入，避免干扰回复）
-    const isProductAgent = isProductAgentConfig(agent);
-    if (taskRegistry && !isProductAgent) {
+    // 仅在启用了 worktree 上下文能力（或无 agents.json 的旧单 Agent 模式）时注入托管 Worktree 上下文
+    const includeWorktreeContext = !agent || agent.context?.worktree === true;
+    if (taskRegistry && includeWorktreeContext) {
       promptText += buildTaskBlock({ agent, channel, chatId, question, ref, groupCtx });
     }
     if (runtimeHost) {
@@ -450,6 +473,18 @@ function createEngine({ config, storage, groupManager, agentManager, taskRegistr
     }
 
     let reused = Boolean(existing);
+    const delivery = {
+      channel,
+      chatId,
+      senderId,
+      senderName,
+      agentId: agent ? agent.id : '',
+      requirePublicTag: Boolean(agent?.reply?.requirePublicTag),
+      question,
+      atUsers,
+      replyMsgId,
+      meta,
+    };
     const runCtx = {
       channel,
       channelName,
@@ -459,44 +494,16 @@ function createEngine({ config, storage, groupManager, agentManager, taskRegistr
       senderId,
       senderName,
       agent,
+      question,
+      atUsers,
+      replyMsgId,
+      meta,
+      delivery,
       claimedSessionIds: storage.claimedSessionIds(channel, sessionChatId),
       reserveSession: (sid) => (typeof storage.reserveSession === 'function' ? storage.reserveSession(channel, sessionChatId, sid) : true),
       releaseSession: (sid) => { if (typeof storage.releaseSession === 'function') storage.releaseSession(sid, channel, sessionChatId); },
       // Mira 助手先回接单话术、后完成后台任务时，由适配器异步回传明确标注的对外回复。
-      onBackgroundReply: async (background) => {
-        const backgroundAnswer = isProductAgent
-          ? formatProductReply(background.text || '', config.productReplyMaxChars || 200)
-          : (chCaps.markdown ? String(background.text || '').trim() : plainify(background.text || ''));
-        if (!backgroundAnswer) return;
-        let backgroundPushed = false;
-        let backgroundPushError = null;
-        try {
-          if (config.pushEnabled) {
-            await sendViaChannel(channel, {
-              chatId,
-              text: backgroundAnswer,
-              atUsers,
-              replyMsgId,
-              markdown: Boolean(chCaps.markdown),
-              meta: { ...meta, suppressReceipt: true },
-            });
-            backgroundPushed = true;
-          }
-        } catch (e) {
-          backgroundPushError = e.message;
-          console.log(`[后台结果回推失败] 通道=${channel} 群=${chatId} ${e.message}`);
-        }
-        appendJsonl(config.replyLog, {
-          time: new Date().toISOString(),
-          channel, scid: chatId, from: senderId, question,
-          answer: backgroundAnswer, state: 'background-done', taskId: background.taskId || null,
-          agentError: null, pushed: backgroundPushed, pushError: backgroundPushError,
-          pushEnabled: config.pushEnabled, promptFile: background.promptFile || null,
-          receiptSent: false, receiptError: null,
-        });
-        console.log(`[后台回答] ${backgroundAnswer}`);
-        console.log(`[后台已回推] ${backgroundPushed}${backgroundPushError ? ` (${backgroundPushError})` : ''}`);
-      },
+      onBackgroundReply: (background) => deliverBackgroundReply(delivery, background),
     };
     let r = await backendRunner.runAgent(promptText, existing, images, runCtx);
 
@@ -529,11 +536,7 @@ function createEngine({ config, storage, groupManager, agentManager, taskRegistr
       state = r.state || null;
       taskId = r.taskId || null;
       contextTokens = r.contextTokens ?? null;
-      if (isProductAgent) {
-        answer = formatProductReply(r.text || '', config.productReplyMaxChars || 200);
-      } else {
-        answer = chCaps.markdown ? String(r.text || '').trim() : plainify(r.text || '');
-      }
+      answer = formatChannelReply(r.text || '', chCaps);
       if (!answer) {
         error = `Agent 未给出可回推文本（state=${state}）`;
       } else {
@@ -542,6 +545,23 @@ function createEngine({ config, storage, groupManager, agentManager, taskRegistr
           console.log(`[会话] 通道=${channel} 群=${chatId} 上下文 ${contextTokens} token ≥ ${config.sessionMaxContextTokens}，下一条换新会话`);
           storage.forgetSession(channel, sessionChatId);
         }
+      }
+    }
+
+    // Mira 主会话把消息转交后台线程（told）时不会输出对外文本，此时主动补发即时回执，
+    // 否则 20s 回执定时器会被提前清掉，群里在后台任务完成前收不到任何「已收到」提示。
+    if (
+      runnerSilent && state === 'told' &&
+      config.receiptEnabled && config.pushEnabled &&
+      !receiptSent && !queuedNoticeSent && !meta?.suppressReceipt
+    ) {
+      receiptSent = true;
+      console.log(`[回执] ${config.receiptText}（后台转交）`);
+      try {
+        await sendViaChannel(channel, { chatId, text: config.receiptText, atUsers, meta, markdown: false });
+      } catch (e) {
+        receiptError = e.message;
+        console.log(`[回执失败] ${receiptError}`);
       }
     }
 
@@ -664,8 +684,9 @@ function createEngine({ config, storage, groupManager, agentManager, taskRegistr
     const botId = String(msg.botId || '');
     const botName = String(msg.botName || '');
 
-    // 1. 过滤空握手包
-    if (!question && !rawImages.length && !rawFiles.length && !(ref && ref.content) && !mentioned) {
+    // 1. 过滤空握手包（私聊无正文/媒体/引用时也视为无内容事件，保留群聊「纯@带历史」能力）
+    const hasContent = Boolean(question || rawImages.length || rawFiles.length || (ref && ref.content));
+    if (!hasContent && (chatType === 'private' || !mentioned)) {
       return { accepted: false, reason: 'empty' };
     }
 
@@ -884,6 +905,7 @@ function createEngine({ config, storage, groupManager, agentManager, taskRegistr
 
   return {
     handleInbound,
+    deliverBackgroundReply,
     getQueueStatus: () => ({ runningCount, running: runningJobs(), pendingCount: totalPending() }),
   };
 }

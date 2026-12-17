@@ -20,6 +20,36 @@ function plainify(text) {
     .trim();
 }
 
+function stripBlockquotePrefix(s) {
+  return String(s || '')
+    .split('\n')
+    .map((line) => line.replace(/^\s*>\s?/, ''))
+    .join('\n')
+    .trim();
+}
+
+function truncateBeforeInternalTail(s) {
+  const lines = String(s || '').split('\n');
+  const stopRe = /^(?:#{1,6}\s+|[-=]{3,}\s*$|【\/群回复】|\[\/群回复\]|(?:内部提示|内部备注|内部说明|内部记录|登记要点|核查范围|需要你跟|需你跟|需确认|待办|后续动作|附注|说明|备注)(?:（[^）]*）|\([^)]*\))?\s*[：:])/i;
+  const kept = [];
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (kept.length > 0 && stopRe.test(trimmed)) break;
+    kept.push(line);
+  }
+  return stripBlockquotePrefix(kept.join('\n')).trim();
+}
+
+function extractExplicitPublicReply(raw) {
+  const text = String(raw || '').replace(/\r\n/g, '\n').trim();
+  if (!text) return '';
+  const tagged = /(?:【群回复】|\[群回复\])\s*([\s\S]*?)(?:【\/群回复】|\[\/群回复\]|$)/i.exec(text);
+  if (tagged && tagged[1].trim()) {
+    return truncateBeforeInternalTail(tagged[1]);
+  }
+  return '';
+}
+
 function extractJson(stdout) {
   const s = String(stdout || '');
   const start = s.indexOf('{');
@@ -155,8 +185,12 @@ function spawnCapture(command, args = [], opts = {}) {
     let finished = false;
     let child;
     try {
+      const hasArgs = Array.isArray(args) && args.length > 0;
+      const shellCmd = (shell && hasArgs)
+        ? [quoteShellArg(command), ...args.map(quoteShellArg)].join(' ')
+        : command;
       child = shell
-        ? spawn(command, { cwd, env, shell: true, windowsHide, stdio: ['pipe', 'pipe', 'pipe'] })
+        ? spawn(shellCmd, { cwd, env, shell: true, windowsHide, stdio: ['pipe', 'pipe', 'pipe'] })
         : spawn(command, args, { cwd, env, shell: false, windowsHide, stdio: ['pipe', 'pipe', 'pipe'] });
     } catch (e) {
       return resolve({ ok: false, code: -1, timedOut: false, stdout: '', stderr: '', error: `无法启动 ${label}: ${e.message}` });
@@ -204,6 +238,8 @@ function spawnCapture(command, args = [], opts = {}) {
 module.exports = {
   appendJsonl,
   plainify,
+  truncateBeforeInternalTail,
+  extractExplicitPublicReply,
   extractJson,
   parseJsonLines,
   quoteShellArg,

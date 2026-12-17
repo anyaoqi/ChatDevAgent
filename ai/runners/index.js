@@ -58,8 +58,24 @@ function createBackendRunner(config) {
     return Promise.resolve(adapter.run(promptText, taskId, file, images, cfg, ctx));
   }
 
+  async function resumeBackground(runtime = {}) {
+    const seen = new Set();
+    for (const adapter of registry.values()) {
+      if (!adapter || adapter.placeholder || seen.has(adapter)) continue;
+      seen.add(adapter);
+      if (typeof adapter.resume === 'function') {
+        try {
+          await adapter.resume(config, runtime);
+        } catch (e) {
+          console.log(`[后端恢复监听失败] ${adapter.id}: ${e.message}`);
+        }
+      }
+    }
+  }
+
   return {
     runAgent,
+    resumeBackground,
     describeActive,
     getAdapter: (id) => registry.get(id) || null,
     listIds: () => [...new Set([...registry.values()].filter((v) => !v.placeholder).map((v) => v.id))],

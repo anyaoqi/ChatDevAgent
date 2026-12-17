@@ -327,6 +327,44 @@ function isUidMentioned(body, inner, uid) {
   return false;
 }
 
+function hasGroupId(body) {
+  const g = String(body?.['触发群组'] ?? '').trim();
+  return Boolean(g && g !== '0');
+}
+
+// 判定会话类型：泛微 OA 的非消息类群事件（如成员进退群 eventType=13、群事件 eventType=15）
+// 会带 消息来源=0 但同时带有真实 触发群组 ID；只有 消息来源=0 且无有效群 ID 才是私聊。
+function resolveChatType(body) {
+  if (hasGroupId(body)) return 'group';
+  const src = body?.['消息来源'];
+  if (src === '' || src === null || src === undefined) return 'group';
+  return Number(src) === 0 ? 'private' : 'group';
+}
+
+// 识别非聊天消息的系统/成员变动事件（避免写入群聊历史或误触发机器人回复）
+function getNonMessageEventReason(body, inner) {
+  if (!body || typeof body !== 'object') return '空报文';
+  const groupChangeType = String(body['群用户变动类型'] ?? '').trim();
+  const joined = body['加入群用户列表'];
+  const left = body['退出群用户列表'];
+  if (
+    groupChangeType
+    || (Array.isArray(joined) && joined.length > 0)
+    || (Array.isArray(left) && left.length > 0)
+  ) {
+    return `群成员变动事件(eventType=${body['事件类型'] ?? '-'}, changeType=${groupChangeType || '-'})`;
+  }
+  const hasRawMessage = Boolean(String(body['消息内容'] || '').trim());
+  const hasTriggerText = Boolean(String(body['触发内容'] || '').trim());
+  if (!hasRawMessage && !hasTriggerText) {
+    return `无消息体事件(eventType=${body['事件类型'] ?? '-'})`;
+  }
+  if (inner && String(inner.type || '').trim() === '14') {
+    return `群系统通知(eventType=${body['事件类型'] ?? '-'}, innerType=14)`;
+  }
+  return '';
+}
+
 module.exports = {
   parseInner,
   extractRobotUid,
@@ -342,4 +380,6 @@ module.exports = {
   extractRef,
   extractMentionedUsers,
   isUidMentioned,
+  resolveChatType,
+  getNonMessageEventReason,
 };

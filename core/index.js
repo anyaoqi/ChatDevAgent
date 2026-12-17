@@ -123,6 +123,13 @@ async function main() {
 
   await httpServer.listen();
 
+  if (typeof backendRunner.resumeBackground === 'function') {
+    await backendRunner.resumeBackground({
+      agentManager,
+      deliverBackgroundReply: (delivery, background) => engine.deliverBackgroundReply(delivery, background),
+    });
+  }
+
   console.log('Weaver 通用消息桥接服务已启动（聊天平台插件 -> 微内核 -> 本地 AI 工具插件）');
   const envSummary = envInfo.loadedFiles.length
     ? (envInfo.hasLocal

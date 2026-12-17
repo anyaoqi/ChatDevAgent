@@ -39,9 +39,6 @@ function parseCsv(val, fallback = []) {
 }
 
 const channels = parseCsv(process.env.CHANNELS, ['weaver-oa']);
-const inlineRulesFile = process.env.INLINE_RULES_FILE
-  ? resolveDir(process.env.INLINE_RULES_FILE, '')
-  : '';
 
 const config = {
   coreDir: CORE_DIR,
@@ -103,9 +100,6 @@ const config = {
   worktreeGcMaxIdlePerRepo: Math.max(0, Number(process.env.WORKTREE_GC_MAX_IDLE_PER_REPO ?? 3)),
   worktreeGcLockedZombieTtlMs: Math.max(60000, Number(process.env.WORKTREE_GC_LOCKED_ZOMBIE_TTL_MS || 24 * 60 * 60 * 1000)),
   allowedTriggerUsers: parseCsv(process.env.ALLOWED_TRIGGER_USERS, []),
-  inlineAgentRules: process.env.INLINE_AGENT_RULES === '1',
-  inlineRulesFile,
-  oaSkillFile: inlineRulesFile, // 向下兼容旧字段名
   groupsConfigFile: process.env.GROUPS_CONFIG_FILE ? resolveDir(process.env.GROUPS_CONFIG_FILE, '') : path.join(CORE_DIR, 'groups.json'),
   agentsConfigFile: process.env.AGENTS_CONFIG_FILE ? resolveDir(process.env.AGENTS_CONFIG_FILE, '') : path.join(CORE_DIR, 'agents.json'),
 
@@ -129,8 +123,6 @@ const config = {
   receiptEnabled: process.env.RECEIPT_ENABLED !== '0',
   receiptDelayMs: Number(process.env.RECEIPT_DELAY_MS || 20000),
   receiptText: process.env.RECEIPT_TEXT || '已收到，正在处理，请稍候。',
-  // 产品助手面向客户群：强制纯文本、去内部字段，并限制最大回复长度，避免长篇技术内容
-  productReplyMaxChars: Math.max(80, Number(process.env.PRODUCT_REPLY_MAX_CHARS || 200)),
 
   // 持久化状态（dataDir）与日志/临时媒体缓存（logDir）分离
   legacyTempDir: LEGACY_TEMP_DIR,

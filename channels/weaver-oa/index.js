@@ -10,6 +10,8 @@ const {
   extractRef,
   extractMentionedUsers,
   isUidMentioned,
+  resolveChatType,
+  getNonMessageEventReason,
 } = require('./parser');
 
 function createWeaverOaChannel(coreConfig) {
@@ -245,6 +247,14 @@ function createWeaverOaChannel(coreConfig) {
         const robotToken = String(body.robotToken || '');
         if (chatId && robotToken) store.rememberGroupToken(chatId, robotToken, botCfg.agentId);
 
+        // 过滤非消息类系统事件（成员进退群 eventType=13、无消息体群事件 eventType=15、群系统通知 inner.type=14）
+        const ignoreReason = getNonMessageEventReason(body, inner);
+        if (ignoreReason) {
+          console.log(`[忽略] ${ignoreReason} route=${pathname} chat=${chatId || '-'}`);
+          ok({ code: 0, msg: 'ok' });
+          return;
+        }
+
         // 过滤任意已知机器人自己发的消息，防止多机器人同群自问自答死循环
         const knownBots = allKnownBotUids();
         if (callbackRobotUid) knownBots.add(callbackRobotUid);
@@ -279,7 +289,7 @@ function createWeaverOaChannel(coreConfig) {
         inboundDedupe.set(syncDedupeKey, nowMs);
 
         // 若触发机器人且带引用/回复，递归反查引用链（最多 3 层）补全嵌套引用文本、图片与附件
-        const chatType = Number(body['消息来源']) === 0 ? 'private' : 'group';
+        const chatType = resolveChatType(body);
         if (ref && (mentioned || chatType === 'private' || !coreConfig.requireMention)) {
           const extra = await client.fetchQuotedMessageChain({ chatId, ref, senderId });
           if (extra.extraQuoteLines.length) {

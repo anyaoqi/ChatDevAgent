@@ -4,6 +4,10 @@
     "dev-a": {
       "name": "开发Agent A",
       "maxConcurrent": 2,
+      "context": {
+        "repos": true,
+        "worktree": true
+      },
       "overrides": {
         "agentBackend": "openmausbot",
         "agentBot": "dev_a"
@@ -20,6 +24,10 @@
     "dev-b": {
       "name": "开发Agent B",
       "maxConcurrent": 2,
+      "context": {
+        "repos": true,
+        "worktree": true
+      },
       "overrides": {
         "agentBackend": "orca",
         "orcaProvider": "claude"
@@ -31,6 +39,18 @@
         "callbackSecret": "wv_cb_dev_b_secret",
         "webhookToken": "robot_b_webhook_token",
         "signSecret": "robot_b_sign_secret"
+      }
+    },
+    "product": {
+      "name": "产品助手",
+      "reply": {
+        "requirePublicTag": true
+      },
+      "extensions": ["product-workflow"],
+      "overrides": {
+        "agentBackend": "mira",
+        "miraMode": "chat",
+        "miraAssistant": "product"
       }
     }
   }
