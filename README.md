@@ -8,10 +8,11 @@
 
 *个人 AI 员工体系 · 多平台聊天桥接 · 自动化研发工作流*
 
+[![Release](https://img.shields.io/badge/Release-v1.0.0-059669?style=flat-square)](#%EF%B8%8F-演进路线图)
 [![Node.js](https://img.shields.io/badge/Node.js-18%2B-339933?style=flat-square&logo=node.js&logoColor=white)](https://nodejs.org/)
+[![Core](https://img.shields.io/badge/Core-Zero%20Dependencies-0284C7?style=flat-square)](#%EF%B8%8F-系统架构)
 [![Architecture](https://img.shields.io/badge/Architecture-Microkernel%20%2B%20Plugins-121316?style=flat-square)](#%EF%B8%8F-系统架构)
 [![MCP](https://img.shields.io/badge/MCP-Supported-FF5500?style=flat-square)](#%EF%B8%8F-目录结构)
-[![Status](https://img.shields.io/badge/Stage-Active%20Development-059669?style=flat-square)](#%EF%B8%8F-演进路线图)
 
 [✨ 核心特性](#-核心特性) · [🏗️ 系统架构](#️-系统架构) · [🚀 快速开始](#-快速开始) · [🔌 插件生态](#-插件生态) · [🗺️ 演进路线图](#️-演进路线图)
 
@@ -23,18 +24,18 @@
 
 **ChatDevAgent** 是一套面向个人开发者与小团队的 **聊天驱动型 AI 员工与研发协作体系**。
 
-它通过清晰的三层插件化架构（**聊天工具插件 `channels/` ↔ 核心微内核 `core/` ↔ 本地 AI 与 Agent 生态 `ai/`**），默认开箱支持 **泛微 OA + OpenBot**，并可按需安装启用钉钉、飞书、企微、微信及 Orca / OpenMausBot 等插件，实现：
+项目采用清晰的三层插件化架构（**聊天工具插件 `channels/` ↔ 核心微内核 `core/` ↔ 本地 AI 与 Agent 生态 `ai/`**），开箱即用 **泛微 Ecology10 OA + OpenBot / Mira**，并内置微信、钉钉、企业微信、飞书通道与 Orca / OpenMausBot 运行时插件，实现：
 
-> **群里一句话派活 ➔ 本地桥接调度 ➔ AI Agent 自动分析/编码/验证 ➔ 结果自动回传群聊**
+> **群里一句话派活 ➔ 本地桥接调度 ➔ AI Agent 自动分析 / 编码 / 提单 / 验证 ➔ 结果自动回传群聊**
 
 ---
 
 ## ✨ 核心特性
 
-- 💬 **第一层 · 聊天工具插件（`channels/`）**：默认内置零依赖 **泛微 Ecology10 OA**，按需安装启用 **飞书、钉钉、企业微信、微信** 通道插件。
-- ⚡ **第二层 · 核心微内核（`core/`）**：纯 Node.js 零外部依赖内核，承载路由队列、多群并发隔离、会话与历史、托管 Git Worktree 防冲突、仓库锁、本地 API 及任务/巡检扩展。
-- 🤖 **第三层 · 本地 AI 与 Agent 生态（`ai/`）**：默认启用 **OpenBot** 运行时插件，可自由切换 **Orca / OpenMausBot**；同层集中管理跨 AI 工具共享的 **SOUL 人设、Skills、MCP 桥接与静态记忆沉淀**。
-- 🪶 **本地优先、轻量零负担**：支持 Windows 一键前台调试、后台静默常驻与一键启停。
+- 💬 **第一层 · 聊天工具插件（`channels/`）**：默认内置零依赖 **泛微 Ecology10 OA**（支持多 Agent 独立回调路由、群/私聊识别、人员代答 `delegates`、原生气泡引用 `sendGroupMsg` 与图片/文件自动下载）；已内置 **微信（iLink 扫码轮询）、钉钉（Stream）、企业微信（WebSocket）、飞书（WebSocket）** 通道插件，按需安装依赖或扫码即可启用。
+- ⚡ **第二层 · 核心微内核（`core/`）**：纯 Node.js 零外部依赖内核，承载 `Agent × 群` 并发隔离队列、会话复用与按需上下文历史、声明式多 Agent 能力开关（`context` / `reply` / `extensions`）、托管 Git Worktree 防冲突与定时自动 GC、命名仓库锁、本机 MCP API（`/local/*`），以及可插拔任务源（`adev`）与扩展（`product-workflow`、`autofix-patrol`）。
+- 🤖 **第三层 · 本地 AI 与 Agent 生态（`ai/`）**：内置 **4 大本地 AI 运行时插件**（`openbot` 默认、`mira` 含持久化后台任务恢复与编号多选卡片映射、`orca`、`openmausbot`）；集中管理跨工具复用的 **3 类标准角色 SOUL（开发 / 产品 / 敏捷）+ 共享红线**、静态记忆沉淀与 AI 客户端原生插件包（5 个 Skills + 2 个 Agents + 零依赖 `weaver-mcp.js`）。
+- 🪶 **本地优先、轻量运维**：支持 `.env` + `.env.local` 局部覆盖、配置热重载、Windows 一键前后台启停脚本、统一运维 CLI（`core/cli.js`）及 `node --test` 核心自动化测试。
 
 ---
 
@@ -44,17 +45,17 @@
 flowchart LR
     subgraph Chat["一、聊天工具插件 (channels/)"]
         OA["泛微 Ecology10 OA (默认)"]
-        IM["飞书 / 钉钉 / 企微 / 微信 (可选)"]
+        IM["微信 / 钉钉 / 企微 / 飞书 (已内置)"]
     end
 
     subgraph Bridge["二、项目核心微内核 (core/)"]
-        Core["路由队列 / 会话历史 / Worktree与锁 / 本地API"]
-        Ext["可选扩展 (trackers/adev, extensions)"]
+        Core["路由队列 / 声明式多Agent / 会话历史 / Worktree与锁 / 本地API"]
+        Ext["可选扩展 (trackers/adev, product-workflow, autofix-patrol)"]
     end
 
     subgraph AI["三、本地 AI 与 Agent 生态 (ai/)"]
-        Backend["AI 运行时插件 (ai/runners/)\nOpenBot (默认) / Orca / OpenMausBot"]
-        Soul["共享 Agent 资产\n(souls / memory / plugin: Skills + MCP)"]
+        Backend["AI 运行时插件 (ai/runners/)\nOpenBot (默认) / Mira / Orca / OpenMausBot"]
+        Soul["共享 Agent 资产\n(souls: 开发/产品/敏捷 · memory · plugin: 5 Skills + MCP)"]
     end
 
     OA <--> Core
@@ -71,23 +72,24 @@ flowchart LR
 
 ```text
 ChatDevAgent/
-├── channels/                # 💬 一、聊天工具插件（默认 weaver-oa，其余按需安装启用）
-│   ├── weaver-oa/           #    泛微 Ecology10 OA（默认，零依赖）
-│   ├── dingtalk/ feishu/ wecom/ wechat/
-│   └── index.js             #    通道注册中心（支持 CHANNEL_PLUGIN_DIRS）
-├── core/                    # ⚡ 二、项目核心微内核（底层核心能力）
-│   ├── src/                 #    路由引擎、并发队列、会话历史、Worktree/锁、本地API
-│   ├── plugins/             #    核心可选扩展（trackers/adev、extensions）
-│   ├── index.js / cli.js    #    核心服务入口 & 管理/Worktree CLI
+├── channels/                    # 💬 一、聊天工具插件（默认 weaver-oa，其余均已内置按需启用）
+│   ├── weaver-oa/               #    泛微 Ecology10 OA（零依赖，含 parser.test.js 单测）
+│   ├── wechat/                  #    个人微信（iLink 长轮询 + 扫码登录）
+│   ├── dingtalk/ feishu/ wecom/ #    钉钉 Stream / 飞书 WS / 企业微信 WS
+│   └── index.js                 #    通道注册中心（支持 CHANNEL_PLUGIN_DIRS）
+├── core/                        # ⚡ 二、项目核心微内核（纯 Node.js 零外部依赖）
+│   ├── src/                     #    路由引擎、声明式 Agent 管理、Worktree/锁、需求池、本地 API 与 decoupling.test.js
+│   ├── plugins/                 #    核心可选扩展（trackers/adev、extensions/product-workflow）
+│   ├── index.js / cli.js        #    核心服务入口 & 插件 / 需求池 / 锁 / Worktree 管理 CLI
 │   ├── .env.example / groups.example.json / agents.example.json
-│   ├── data/ / logs/        #    运行时持久化状态 & 日志媒体缓存（gitignore）
-│   └── start*.bat / scripts/#    Windows 一键启停与运维脚本
-├── ai/                      # 🤖 三、本地 AI 与 Agent 生态（与核心解耦）
-│   ├── runners/             #    AI 运行时插件：openbot（默认）/ orca / openmausbot
-│   ├── souls/               #    角色人设（SOUL.md）、共享红线与 build-prompts.js
-│   ├── memory/              #    跨 AI 工具静态知识与团队偏好沉淀
-│   └── plugin/              #    AI 客户端原生插件包（Skills / Agents / weaver-mcp.js / install.bat）
-└── docs/                    # 📚 架构蓝图、接入复盘与品牌资产（docs/assets/）
+│   ├── data/ / logs/            #    运行时持久化状态 & 日志媒体缓存（gitignore）
+│   └── start*.bat / scripts/    #    Windows 一键启停与后台守护脚本
+├── ai/                          # 🤖 三、本地 AI 与 Agent 生态（与核心解耦）
+│   ├── runners/                 #    AI 运行时插件：openbot（默认）/ mira（含 mira.test.js）/ orca / openmausbot
+│   ├── souls/                   #    三角色人设（developer / product / agile）、共享红线、build-prompts.js 与 dist/
+│   ├── memory/                  #    跨 AI 工具静态知识与团队偏好沉淀
+│   └── plugin/                  #    AI 客户端原生插件包（5 Skills / 2 Agents / weaver-mcp.js / install.bat）
+└── docs/                        # 📚 架构蓝图、后端切换说明、接入复盘与品牌资产（docs/assets/）
 ```
 
 ---
@@ -96,12 +98,13 @@ ChatDevAgent/
 
 ### 1️⃣ 环境准备
 
-- **Node.js** `>= 18.x`（支持原生 `--env-file` 参数）
-- 任一可用 AI Agent 后端（如 OpenMausBot / OpenBot / Orca）
+- **Node.js** `>= 18.x`（内置 `fetch` 与 `node --test`，支持原生加载配置）
+- **Git**（用于托管 Worktree 隔离与分支合并）
+- 任一可用 AI Agent 后端（如 OpenBot / Mira / Orca / OpenMausBot）
 
-### 2️⃣ 配置环境变量
+### 2️⃣ 配置环境变量与映射
 
-复制配置模板并按需填写通道、端口与后端参数：
+复制配置模板并按需填写通道凭证、群项目映射与多 Agent 声明（支持 `.env.local` 局部覆盖，配置变更支持热重载）：
 
 ```bash
 cd core
@@ -110,7 +113,7 @@ cp groups.example.json groups.json
 cp agents.example.json agents.json
 ```
 
-> 💡 默认通道为 `weaver-oa`，默认 AI 运行时为 `openbot`，详细切换参数见 [docs/Agent后端切换说明.md](docs/Agent后端切换说明.md)。
+> 💡 默认通道为 `weaver-oa`，默认 AI 运行时为 `openbot`，可随时切换为 `mira` / `orca` / `openmausbot` 或在 `core/agents.json` 中按 Agent 混用，详细参数见 [docs/Agent后端切换说明.md](docs/Agent后端切换说明.md)。
 
 ### 3️⃣ 启动核心服务
 
@@ -126,26 +129,45 @@ cp agents.example.json agents.json
 node core/index.js
 ```
 
-### 4️⃣ 编译 Agent 提示词 & 安装客户端插件
+### 4️⃣ 编译三角色提示词 & 安装客户端插件
 
 ```bash
-# 一键生成 ai/souls/dist/ 精简版与完整合并版提示词
+# 一键生成 ai/souls/dist/ 下开发 / 产品 / 敏捷 3 类角色的精简版与完整合并版提示词（共 6 份）
 node ai/souls/build-prompts.js
 
-# 安装 AI 客户端插件包（OpenBot / WorkBuddy / Claude Code / OpenCode / Codex）
+# 安装 AI 客户端插件包（同步 Skills 到 ~/.agents/skills 等目录并生成本机 MCP 配置）
 cd ai/plugin && install.bat
+```
+
+### 5️⃣ 常用管理 CLI 与单元测试
+
+```bash
+# 查看插件与服务运行状态 / 安装通道依赖 / 微信扫码登录
+node core/cli.js list
+node core/cli.js status
+node core/cli.js install <channel>
+node core/cli.js login wechat
+
+# 管理产品需求池 / 托管 Worktree 与安全清理预览
+node core/cli.js req list
+node core/cli.js wt check --task <id>
+node core/cli.js gc [--apply]
+
+# 运行核心单元测试（通道解析、Mira 后台恢复与多选卡片、核心解耦）
+node --test ai/runners/mira.test.js channels/weaver-oa/parser.test.js core/src/decoupling.test.js
 ```
 
 ---
 
 ## 🔌 插件生态
 
-| 层级 / 类型 | 目录 | 默认启用 / 可选插件 |
+| 层级 / 类型 | 目录 | 默认启用 / 已内置插件 |
 |---|---|---|
-| 💬 **一、聊天工具插件** | `channels/` | **默认 `weaver-oa`**；可选 `feishu`、`dingtalk`、`wecom`、`wechat` |
-| 🤖 **三、AI 运行时插件** | `ai/runners/` | **默认 `openbot`**；可选 `orca`、`openmausbot`（支持 `BACKEND_PLUGIN_DIRS`） |
-| 📋 **二、核心任务源插件** | `core/plugins/trackers/` | 可选 `adev`（AgileDev 敏捷系统） |
-| 🧩 **二、核心扩展插件** | `core/plugins/extensions/` | 可选 `autofix-patrol`（Skill 声明扩展）及自定义中间件 |
+| 💬 **一、聊天工具插件** | `channels/` | **默认 `weaver-oa`**（零依赖）；已内置 `wechat`、`dingtalk`、`wecom`、`feishu`（支持 `CHANNEL_PLUGIN_DIRS`） |
+| 🤖 **三、AI 运行时插件** | `ai/runners/` | **默认 `openbot`**；已内置 `mira`、`orca`、`openmausbot`（支持 `BACKEND_PLUGIN_DIRS`） |
+| 📋 **二、核心任务源插件** | `core/plugins/trackers/` | 已内置 `adev`（AgileDev 敏捷系统：查单、评论与通用任务派发） |
+| 🧩 **二、核心扩展插件** | `core/plugins/extensions/` | 已内置 `product-workflow`（产品需求池 & `/reqs` 快捷指令）、`autofix-patrol`（Skill 声明扩展：定时巡检修复 Bug） |
+| 🧠 **三、AI 客户端 Skills** | `ai/plugin/skills/` | `oa-group-reply`、`project-workspace-map`、`dy-skill-git`、`product-workflow`、`autofix-patrol` |
 
 ---
 
@@ -154,19 +176,20 @@ cd ai/plugin && install.bat
 | 文档 | 说明 |
 |---|---|
 | [个人 AI 服务器建设方案 V1.0](docs/个人%20AI%20服务器建设方案%20V1.0.md) | 长期演进蓝图与整体架构设计 |
-| [Agent 后端切换说明](docs/Agent后端切换说明.md) | 多 AI 后端配置与无缝切换指南 |
-| [多平台通道插件规划](docs/多平台通道插件规划.md) | 飞书、钉钉、企微、微信等通道扩展规范 |
+| [Agent 后端切换说明](docs/Agent后端切换说明.md) | OpenBot / Mira / Orca / OpenMausBot 多后端配置与无缝切换指南 |
+| [多平台通道插件规划](docs/多平台通道插件规划.md) | 泛微 OA、微信、飞书、钉钉、企微通道接口与扩展规范 |
 | [泛微 OA 群机器人接入复盘](docs/泛微OA群机器人接入复盘.md) | Ecology10 OA 接入踩坑与实战总结 |
 | [泛微 OA 群机器人接口修复说明](docs/泛微OA群机器人接口修复说明.md) | 关键接口问题定位与修复记录 |
+| [OpenMausBot 验证记录](docs/OpenMausBot验证记录.md) | OpenMausBot 底座功能与 Windows 稳定性验证记录 |
 
 ---
 
 ## 🗺️ 演进路线图
 
-- [x] **Phase 1**：跑通 `泛微 OA 群 ➔ weaver 本地中转 ➔ Agent ➔ OA 群` 核心实用闭环
-- [x] **Phase 2**：完成微内核插件化重构、多 AI 后端切换与统一 `ai-plugin/` 封装
-- [ ] **Phase 3**：全面接入飞书 / 钉钉 / 企微 / 微信多平台通道
-- [ ] **Phase 4**：深度联动任务系统（Trackers）与 Git Worktree 自动研发交付闭环
+- [x] **Phase 1**：跑通 `泛微 OA 群 ➔ core 本地中转 ➔ Agent ➔ OA 群` 核心实用闭环
+- [x] **Phase 2**：完成 `channels/` ↔ `core/` ↔ `ai/` 三层插件化重构、声明式多 Agent 解耦与 `ai/plugin/` 封装
+- [x] **Phase 3**：全面内置微信 / 飞书 / 钉钉 / 企微多平台通道、4 大 AI 运行时（含 Mira 恢复与卡片交互）及三角色 SOUL 体系
+- [x] **Phase 4**：打通 AgileDev 任务源（`adev`）、产品需求池工作流、自动缺陷巡检与托管 Git Worktree 隔离回收闭环（**`v1.0.0` 里程碑达成**）
 
 ---
 
