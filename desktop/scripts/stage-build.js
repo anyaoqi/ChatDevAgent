@@ -140,8 +140,10 @@ function pruneChannelNodeModules(nodeModulesDir) {
       const chDir = path.join(channelsStage, entry.name);
       const pkgFile = path.join(chDir, 'package.json');
       if (!fs.existsSync(pkgFile)) continue;
-      console.log(`[Stage] 为 channels/${entry.name} 安装生产依赖 (--omit=dev --ignore-scripts)...`);
-      runCommand('npm', ['install', '--omit=dev', '--no-audit', '--no-fund', '--ignore-scripts'], chDir);
+      const hasLock = fs.existsSync(path.join(chDir, 'package-lock.json'));
+      const installSubcmd = hasLock ? 'ci' : 'install';
+      console.log(`[Stage] 为 channels/${entry.name} 安装生产依赖 (npm ${installSubcmd} --omit=dev --ignore-scripts)...`);
+      runCommand('npm', [installSubcmd, '--omit=dev', '--no-audit', '--no-fund', '--ignore-scripts'], chDir);
       const pruned = pruneChannelNodeModules(path.join(chDir, 'node_modules'));
       if (pruned.removedFiles > 0 || pruned.removedDirs > 0) {
         const mb = (pruned.reclaimedBytes / (1024 * 1024)).toFixed(2);

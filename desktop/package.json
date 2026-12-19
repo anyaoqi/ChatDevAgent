@@ -6,6 +6,9 @@
   "author": "ChatDevAgent Contributors",
   "license": "MIT",
   "main": "main/index.js",
+  "engines": {
+    "node": ">=20.10.0"
+  },
   "scripts": {
     "dev:renderer": "vite --port 5173 --strictPort",
     "build:renderer": "vite build",
@@ -15,7 +18,7 @@
     "dist:win": "npm run build:renderer && npm run build:stage && electron-builder --win nsis --publish never && node scripts/verify-package.js --require-unpacked",
     "typecheck": "tsc --noEmit",
     "start": "node scripts/launch-electron.js",
-    "test": "node --test \"main/*.test.js\""
+    "test": "node --test --test-concurrency=1 \"main/*.test.js\""
   },
   "devDependencies": {
     "@types/react": "^18.3.18",

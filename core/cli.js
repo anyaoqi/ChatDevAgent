@@ -174,9 +174,11 @@ function cmdInstall(target) {
     console.error('无法解析 npm 可执行文件（已禁止通过 cmd.exe 执行）');
     process.exit(1);
   }
+  const hasLock = fs.existsSync(path.join(dir, 'package-lock.json'));
+  const installSubcmd = hasLock ? 'ci' : 'install';
   const r = spawnSync(
     npmCmd.command,
-    [...npmCmd.prefixArgs, 'install', '--omit=dev', '--ignore-scripts'],
+    [...npmCmd.prefixArgs, installSubcmd, '--omit=dev', '--ignore-scripts'],
     { cwd: dir, stdio: 'inherit', shell: false },
   );
   process.exit(r.status === null ? 1 : r.status);

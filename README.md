@@ -9,7 +9,7 @@
 *个人 AI 员工体系 · 多平台聊天桥接 · 自动化研发工作流*
 
 [![Release](https://img.shields.io/badge/Release-v1.0.0-059669?style=flat-square)](#%EF%B8%8F-演进路线图)
-[![Node.js](https://img.shields.io/badge/Node.js-18%2B-339933?style=flat-square&logo=node.js&logoColor=white)](https://nodejs.org/)
+[![Node.js](https://img.shields.io/badge/Node.js-20.10%2B-339933?style=flat-square&logo=node.js&logoColor=white)](https://nodejs.org/)
 [![Core](https://img.shields.io/badge/Core-Zero%20Dependencies-0284C7?style=flat-square)](#%EF%B8%8F-系统架构)
 [![Architecture](https://img.shields.io/badge/Architecture-Microkernel%20%2B%20Plugins-121316?style=flat-square)](#%EF%B8%8F-系统架构)
 [![MCP](https://img.shields.io/badge/MCP-Supported-FF5500?style=flat-square)](#%EF%B8%8F-目录结构)
@@ -35,7 +35,8 @@
 - 💬 **第一层 · 聊天工具插件（`channels/`）**：默认内置零依赖 **泛微 Ecology10 OA**（支持多 Agent 独立回调路由、群/私聊识别、人员代答 `delegates`、原生气泡引用 `sendGroupMsg` 与图片/文件自动下载）；已内置 **微信（iLink 扫码轮询）、钉钉（Stream）、企业微信（WebSocket）、飞书（WebSocket）** 通道插件，按需安装依赖或扫码即可启用。
 - ⚡ **第二层 · 核心微内核（`core/`）**：纯 Node.js 零外部依赖内核，承载 `Agent × 群` 并发隔离队列、会话复用与按需上下文历史、声明式多 Agent 能力开关（`context` / `reply` / `extensions`）、托管 Git Worktree 防冲突与定时自动 GC、命名仓库锁、本机 MCP API（`/local/*`），以及可插拔任务源（`adev`）与扩展（`product-workflow`、`autofix-patrol`）。
 - 🤖 **第三层 · 本地 AI 与 Agent 生态（`ai/`）**：内置 **4 大本地 AI 运行时插件**（`openbot` 默认、`mira` 含持久化后台任务恢复与编号多选卡片映射、`orca`、`openmausbot`）；集中管理跨工具复用的 **3 类标准角色 SOUL（开发 / 产品 / 敏捷）+ 共享红线**、静态记忆沉淀与 AI 客户端原生插件包（5 个 Skills + 2 个 Agents + 零依赖 `weaver-mcp.js`）。
-- 🪶 **本地优先、轻量运维**：支持 `.env` + `.env.local` 局部覆盖、配置热重载、Windows 一键前后台启停脚本、统一运维 CLI（`core/cli.js`）及 `node --test` 核心自动化测试。
+- 🖥️ **Windows 桌面端（`desktop/`）**：基于 Electron + React + TypeScript 构建，提供可视化连接管理向导、桥接拓扑视图、明暗主题切换、托管核心起停与托盘常驻、源码迁移及脱敏诊断包导出。
+- 🪶 **本地优先、轻量运维**：支持 `.env` + `.env.local` 局部覆盖、配置热重载、Windows 一键前后台启停脚本、统一运维 CLI（`core/cli.js`）及统一 `npm test` 自动化测试入口。
 
 ---
 
@@ -89,6 +90,8 @@ ChatDevAgent/
 │   ├── souls/                   #    三角色人设（developer / product / agile）、共享红线、build-prompts.js 与 dist/
 │   ├── memory/                  #    跨 AI 工具静态知识与团队偏好沉淀
 │   └── plugin/                  #    AI 客户端原生插件包（5 Skills / 2 Agents / weaver-mcp.js / install.bat）
+├── desktop/                     # 🖥️ Windows 桌面端（Electron + React + TS：连接向导 / 拓扑视图 / 明暗主题 / 诊断包）
+├── scripts/run-tests.js         # 🧪 跨平台统一测试入口（npm test / test:core / test:desktop）
 └── docs/                        # 📚 架构蓝图、后端切换说明、接入复盘与品牌资产（docs/assets/）
 ```
 
@@ -98,7 +101,7 @@ ChatDevAgent/
 
 ### 1️⃣ 环境准备
 
-- **Node.js** `>= 18.x`（内置 `fetch` 与 `node --test`，支持原生加载配置）
+- **Node.js** `>= 20.10`（内置 `fetch` 与 `node --test --test-concurrency=1`，支持原生加载配置）
 - **Git**（用于托管 Worktree 隔离与分支合并）
 - 任一可用 AI Agent 后端（如 OpenBot / Mira / Orca / OpenMausBot）
 
@@ -154,8 +157,9 @@ node core/cli.js req list
 node core/cli.js wt check --task <id>
 node core/cli.js gc [--apply]
 
-# 运行核心单元测试（通道解析、Mira 后台恢复与多选卡片、核心解耦、配置与分发）
-node --test --test-concurrency=1 ai/runners/mira.test.js channels/weaver-oa/parser.test.js core/src/decoupling.test.js core/src/config-layout.test.js core/src/m1-core.test.js core/src/m2-core.test.js core/src/m3-core.test.js core/src/m4-multiplatform.test.js core/src/m5-distribution.test.js
+# 运行全量单元测试（core / channels / ai / desktop）与桌面端类型检查
+npm test
+npm run typecheck
 
 # 构建与校验 Windows 桌面端安装包（输出至 desktop/release/，已预装多平台通道 SDK 并执行脱敏解包校验）
 cd desktop && npm install && npm run dist:win
