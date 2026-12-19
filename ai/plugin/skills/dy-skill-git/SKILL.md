@@ -66,14 +66,14 @@ description: 前端团队Git工作流辅助工具（最终版）。用于分支�
   ```
 > 临时分支名指 `feature` 或 `fix`；日期为 6 位 `YYMMDD`（如 `261211`）。
 
-### 普通项目示例（OORS / MDM）
-- **有版本号**：`feature/v1.2.0-yaoqi-upload`、`feature/v1.2.0-yaoqi-260313`、`fix/v1.2.0-yaoqi-upload-error`
-- **无版本号（带 6 位日期）**：`fix/yaoqi-261211-erp-status`、`fix/yaoqi-261211-erp`、`feature/yaoqi-261211-btn-color`、`feature/yaoqi-261211`
+### 普通项目示例（无需模块前缀）
+- **有版本号**：`feature/v1.2.0-dev-upload`、`feature/v1.2.0-dev-260313`、`fix/v1.2.0-dev-upload-error`
+- **无版本号（带 6 位日期）**：`fix/dev-261211-erp-status`、`fix/dev-261211-erp`、`feature/dev-261211-btn-color`、`feature/dev-261211`
 
-### CHMS 项目示例（需要模块前缀）
-- **模块前缀**：video（短视频）、kol（网红）、ads（广告）、collect（采集）
-- **有版本号**：`feature/kol-v1.2.0-yaoqi-upload`、`fix/video-v1.2.0-yaoqi-upload-error`
-- **无版本号（带 6 位日期）**：`fix/video-yaoqi-261211-upload`、`feature/kol-yaoqi-261211`
+### 含多模块拆分项目示例（如 CHMS，需要模块前缀）
+- **模块前缀**：如 video（短视频）、kol（网红）、ads（广告）、collect（采集）
+- **有版本号**：`feature/kol-v1.2.0-dev-upload`、`fix/video-v1.2.0-dev-upload-error`
+- **无版本号（带 6 位日期）**：`fix/video-dev-261211-upload`、`feature/kol-dev-261211`
 
 **【重要约束】**
 - 功能描述最多只能使用 **2 个英文单词**（连字符分隔，如 `erp-status`、`erp`），严禁 3 个及以上单词或使用 8 位日期（如 `20261211`）
@@ -98,10 +98,10 @@ git log origin/master..origin/test --oneline -n 20
 
 按以下 3 条铁律决策：
 1. **同一问题的返工 / 测试验收未通过**（例如 A 问题已建分支改完合并 `test`，测试反馈仍有遗漏，需再次修改），且该原分支**尚未合入 `origin/master` 上线**：
-   - **必须在同一个原分支上继续修改**（若原 Worktree 仍在则直接复用；若 Worktree 已被清理而分支还在，则用 `git worktree add D:\Project\.worktrees\<标识>\<仓库名> <原分支名>` 重新检出该已有分支继续修改），严禁为同一未上线问题重复另建新分支。
+   - **必须在同一个原分支上继续修改**（若原 Worktree 仍在则直接复用；若 Worktree 已被清理而分支还在，则通过 `wt_open` 传 `existingBranch` 或 `git worktree add <WORKTREE_ROOT>/<标识>/<仓库名> <原分支名>` 重新检出该已有分支继续修改），严禁为同一未上线问题重复另建新分支。
    - 改完提交推送原分支，再重新合并到 `test` 并推送。
 2. **明确是新的独立问题 / 新需求**（或原问题分支**已经合入 `origin/master` 上线**）：
-   - **严禁把新问题塞进任何旧分支一起改**！必须基于最新 `origin/master` 按上方分支命名规则创建独立新分支（未提版本号时默认用无版本号+6位日期格式，如 `fix/yaoqi-261211-erp-status`）。
+   - **严禁把新问题塞进任何旧分支一起改**！必须基于最新 `origin/master` 按上方分支命名规则创建独立新分支（未提版本号时默认用无版本号+6位日期格式，如 `fix/dev-261211-erp-status`）。
 3. **边界模糊 / 拿不准是不是同一个问题或该续接哪个分支时**：
    - 不擅自猜测，先列出 1~2 个最相关的近期分支和「新建独立分支」选项，请用户确认后再动手。
 
@@ -155,7 +155,7 @@ docs: 更新安装文档
 ## 开发流程
 
 ### 功能开发流程
-1. **开发**：基于 master 创建 feature 分支（如 `feature/v1.2.0-yaoqi-login`）
+1. **开发**：基于 master 创建 feature 分支（如 `feature/v1.2.0-dev-login`）
 2. **（可选）联调**：**默认跳过**。仅当项目有 dev 分支且用户明确要走开发环境时，才合并 feature 到 dev 联调（合并推送后自动切回 feature 分支）。详见「关于 dev 分支」。
 3. **测试**：开发/自测完成后合并 feature 到 test 提测（**这是默认的第一去向**），**合并推送成功后自动切回原 feature 分支**
    - 测试发现 bug → 在**对应 feature 分支**修复，修复后**再合并到 test 并切回 feature 分支**（若该项目在用 dev，则一并同步到 dev）；严禁直接改 test/dev
@@ -179,8 +179,8 @@ docs: 更新安装文档
 
 | 情况 | 处理方式 |
 |------|----------|
-| 用户**已提供**版本号 | **优先使用**用户提供的版本号（如 `fix/v1.2.1-yaoqi-erp-status`），不再追问 |
-| **OA 群/自动化派单**且未提供版本号 | **默认直接走无版本号 + 6 位日期格式**（如 `fix/yaoqi-261211-erp-status`、`fix/yaoqi-261211-erp`），不打断流程追问 |
+| 用户**已提供**版本号 | **优先使用**用户提供的版本号（如 `fix/v1.2.1-dev-erp-status`），不再追问 |
+| **OA 群/自动化派单**且未提供版本号 | **默认直接走无版本号 + 6 位日期格式**（如 `fix/dev-261211-erp-status`、`fix/dev-261211-erp`），不打断流程追问 |
 | 交互式对话中用户仅说「创建分支」且未提供版本号 | 提问确认，提供「推荐版本号」与「无版本号（自动带 6 位日期 `YYMMDD`）」两个选项 |
 
 未提供版本号时的提问模板（至少两项，第一项为推荐）：
@@ -211,8 +211,8 @@ git branch -a --list '*<用户名线索>*'
 ```
 
 从历史分支中识别并复用：
-- **用户名**：如 `yaoqi`、`zhangsan`，优先复用历史中已出现的名字段
-- **模块习惯**：是否常带 CHMS 模块前缀（video/kol/ads/collect）
+- **用户名**：如 `dev`、`zhangsan`，优先复用历史中已出现的名字段
+- **模块习惯**：是否常带模块前缀（如 video/kol/ads/collect）
 - **版本号习惯**：近期常用版本号，用于「推荐版本号」选项
 - **功能描述风格**：日期（`260313`）还是功能词（`upload`）
 
@@ -226,30 +226,19 @@ git branch -a --list '*<用户名线索>*'
 2. 执行 `git config user.name` 作为补充校验
 3. 处理规则：
    - **只提取英文部分**：过滤中文和特殊符号，只保留英文和数字
-   - **如果没有英文**：将中文转为拼音（见映射表）
+   - **如果没有英文**：将中文转为拼音全拼或首字母小写
    - 历史分支与 git config 一致 → 直接复用
    - 完全无法得到用户名 → 再询问用户
-
-**中文转拼音映射**：
-
-| 中文 | 拼音 |
-|------|------|
-| 耀琪 | yaoqi |
-| 张三 | zhangsan |
-| 李四 | lisi |
-| 王五 | wangwu |
-| 赵六 | zhaoliu |
-| 其他中文 | 取首字母小写（如：小明 → xm） |
 
 **处理示例**：
 
 | 来源 | 处理结果 |
 |------|----------|
-| 历史分支 `feature/v1.2.0-yaoqi-upload` | yaoqi |
-| git 用户名 `yaoqi` | yaoqi |
-| `yaoqi_耀琪` | yaoqi |
-| `耀琪` | yaoqi |
+| 历史分支 `feature/v1.2.0-dev-upload` | dev |
+| git 用户名 `zhangsan` | zhangsan |
+| `zhangsan_张三` | zhangsan |
 | `zhangsan.li` | zhangsanli |
+| 小明 | xiaoming 或 xm |
 | （空且无历史） | 询问用户 |
 
 无法获取时再问：
@@ -259,11 +248,10 @@ git branch -a --list '*<用户名线索>*'
 
 ### 第3步：确定项目类型与模块
 
-规范原则：**CHMS 项目需加模块前缀，MDM（普通）项目不加**。
+规范原则：**含多模块拆分规范的项目（如 CHMS / `dy-marketing`）需加模块前缀，普通项目不加**。
 
-- **启发式判断**：目录名含 `dy-marketing` → 倾向 **CHMS 项目**（需模块前缀 video/kol/ads/collect）；其他 → 倾向 **普通项目**（无需前缀）。
-- 该目录判断仅为推断线索，**并非规范明文**，可结合历史分支是否带模块前缀交叉验证。
-- **项目类型或 CHMS 模块不确定时** → 向用户提问确认（给出选项），不擅自决定。
+- **启发式判断**：结合上下文 `[所属项目]` 与近期历史分支是否带模块前缀交叉验证。
+- **项目类型或模块不确定时** → 向用户提问确认（给出选项），不擅自决定。
 
 ### 第4步：确定版本号
 
@@ -278,7 +266,7 @@ git branch -a --list '*<用户名线索>*'
 
 1. 展示最终分支名，请用户确认（关键节点，确认一次即可）：
    ```
-   将创建分支：feature/v1.3.0-yaoqi-login
+   将创建分支：feature/v1.3.0-dev-login
    基于 master 最新代码，确认创建吗？
    ```
 2. 确认后执行（**禁止**在当前业务分支直接 `checkout -b`）：
@@ -379,7 +367,7 @@ git branch -a --list '*<用户名线索>*'
 检测到你当前在「test」分支（这是固定分支，不能直接在上面提交代码）。
 你的这些修改应该提交到对应的功能分支。请问：
 
-1. 切换到已有的功能分支（如 feature/v1.2.0-yaoqi-login）再提交
+1. 切换到已有的功能分支（如 feature/v1.2.0-dev-login）再提交
 2. 新建一个功能分支再提交
 3. 这些改动其实不该保留
 
@@ -397,7 +385,7 @@ git branch -a --list '*<用户名线索>*'
 
 > 开发/改完直接提测是团队默认流程。用户说「提测」「合并到 test」「提交测试环境」等即走本场景。
 
-1. **确认并记录当前功能分支**：先获取并记住当前所在的分支名（如 `feature/v1.2.0-yaoqi-login` 或 `fix/xxx`）
+1. **确认并记录当前功能分支**：先获取并记住当前所在的分支名（如 `feature/v1.2.0-dev-login` 或 `fix/xxx`）
 2. **切换并更新**：`git checkout test && git pull origin test`
 3. **合并**：`git merge <原功能分支>`
 4. **如有冲突** → 进入「冲突处理」（解决并推送后同样需切回原分支）

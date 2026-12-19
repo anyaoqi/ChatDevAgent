@@ -70,13 +70,16 @@ function createGroupManager(config) {
     return rules.filter((r) => r.enabled && r.people.length);
   }
 
-  // 支持按 `${channel}:${chatId}` 精确配置，也兼容直接写 `${chatId}`（如泛微旧配置）
+  // 支持按 `${channel}:${chatId}` 精确配置；
+  // 仅泛微 OA（或未传 channel）向下兼容无前缀 `${chatId}`，非 OA 平台严格按命名空间匹配，防止跨平台同名群串路！
   function resolveGroupContext(chatId, channel = '') {
     const cfg = loadGroupsConfig();
     const id = String(chatId || '').trim();
     if (!id) return null;
-    const namespaced = channel ? `${channel}:${id}` : '';
-    const group = (namespaced && cfg.groups[namespaced]) || cfg.groups[id] || null;
+    const ch = String(channel || '').trim();
+    const namespaced = ch ? `${ch}:${id}` : '';
+    const allowBareKey = !ch || ch === 'weaver-oa';
+    const group = (namespaced && cfg.groups[namespaced]) || (allowBareKey ? cfg.groups[id] : null) || null;
     if (!group) return null;
 
     const projectKeys = Array.isArray(group.projects) ? group.projects : (group.project ? [group.project] : []);

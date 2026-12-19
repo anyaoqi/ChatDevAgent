@@ -13,9 +13,15 @@
 //   PATROL_WORK_END=18:30            默认工作时段结束（HH:MM）
 //   PATROL_WEEKDAYS_ONLY=1           是否默认仅工作日（1=周一至周五，0=每天）
 
+const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
+
+let safeAtomicWriteFile = null;
+try {
+  ({ safeAtomicWriteFile } = require('../../../../../core/src/utils'));
+} catch { /* 独立 skill 目录拷贝后运行时的降级兼容 */ }
 
 const SILENT_TOKEN = '[PATROL_SILENT]';
 const TICK_MS = 15 * 1000;
@@ -256,11 +262,21 @@ module.exports = {
     }
 
     function saveSchedules() {
+      const payload = JSON.stringify([...schedules.values()], null, 2);
       try {
+        if (typeof safeAtomicWriteFile === 'function') {
+          safeAtomicWriteFile(storePath, payload);
+          return;
+        }
         fs.mkdirSync(path.dirname(storePath), { recursive: true });
-        const tmp = `${storePath}.tmp`;
-        fs.writeFileSync(tmp, JSON.stringify([...schedules.values()], null, 2), 'utf8');
-        fs.renameSync(tmp, storePath);
+        const tmp = `${storePath}.tmp.${process.pid}.${crypto.randomUUID()}`;
+        try {
+          fs.writeFileSync(tmp, payload, 'utf8');
+          fs.renameSync(tmp, storePath);
+        } catch (err) {
+          try { if (fs.existsSync(tmp)) fs.unlinkSync(tmp); } catch { /* 忽略 */ }
+          throw err;
+        }
       } catch (e) {
         console.error('[autofix-patrol] 保存巡检配置失败:', e.message);
       }

@@ -1,8 +1,10 @@
 const { extractJson, spawnCapture } = require('../../core/src/utils');
 
+const MAX_ORCA_ARG_PROMPT_CHARS = 22000;
+
 function resolveOrcaOptions(config = {}) {
   return {
-    bin: process.env.ORCA_CLI_COMMAND || 'orca',
+    bin: String(config.orcaCliPath || config.orcaCliCommand || process.env.ORCA_CLI_COMMAND || 'orca').trim() || 'orca',
     bot: String(config.orcaBot ?? process.env.ORCA_BOT ?? '').trim(),
     agentId: String(config.orcaAgentId ?? process.env.ORCA_AGENT_ID ?? '').trim(),
     provider: String(config.orcaProvider ?? process.env.ORCA_PROVIDER ?? 'claude').trim() || 'claude',
@@ -19,20 +21,41 @@ async function execOrca(args, timeoutMs, cwd, bin = 'orca') {
     timeoutMs,
     label: `orca ${args.slice(0, 3).join(' ')}`,
   });
+  if (res.timedOut) {
+    return {
+      ok: false,
+      timedOut: true,
+      code: res.code ?? -1,
+      parsed: null,
+      error: `orca 命令超时（${Math.round(timeoutMs / 1000)}s）`,
+      stdout: res.stdout,
+      stderr: res.stderr,
+    };
+  }
   if (res.code === -1 && res.error) {
-    return { ok: false, code: -1, parsed: null, error: res.error, stdout: res.stdout, stderr: res.stderr };
+    return { ok: false, timedOut: false, code: -1, parsed: null, error: res.error, stdout: res.stdout, stderr: res.stderr };
   }
   const parsed = extractJson(res.stdout);
   const apiOk = parsed ? parsed.ok !== false : res.code === 0;
   const errMsg = parsed?.error?.message || parsed?.error?.code || (res.stderr || res.stdout).trim().slice(-300);
   return {
     ok: res.code === 0 && apiOk,
+    timedOut: false,
     code: res.code,
     parsed,
     error: apiOk && res.code === 0 ? null : (errMsg || `orca 退出码 ${res.code}`),
     stdout: res.stdout,
     stderr: res.stderr,
   };
+}
+
+function clipPromptForCliArg(promptText, promptFile) {
+  const raw = String(promptText || '');
+  if (raw.length <= MAX_ORCA_ARG_PROMPT_CHARS) return raw;
+  const hint = promptFile ? `（完整上下文已保存于 ${promptFile}，超长部分请直接读取该文件）` : '（超长正文已省略中间段落）';
+  const headLen = 9000;
+  const tailLen = 9000;
+  return `${raw.slice(0, headLen)}\n\n... ${hint} ...\n\n${raw.slice(-tailLen)}`;
 }
 
 function normalizeSessionId(rawId) {
@@ -60,10 +83,54 @@ function extractTextFromEntry(entry) {
   return '';
 }
 
-function extractAssistantReply(parsed) {
+function extractMessageList(parsed) {
   const payload = parsed?.result || parsed || {};
   const list = payload.messages || payload.entries || payload.items || [];
-  if (Array.isArray(list) && list.length > 0) {
+  return Array.isArray(list) ? list : [];
+}
+
+function getEntryId(entry) {
+  if (!entry || typeof entry !== 'object') return '';
+  return String(entry.id || entry.messageId || entry.msgId || entry.seq || '').trim();
+}
+
+function getEntryFingerprint(entry) {
+  if (!entry || typeof entry !== 'object') return '';
+  const role = String(entry.role || entry.author || entry.sender || entry.type || '').toLowerCase();
+  const id = getEntryId(entry);
+  const ts = String(entry.createdAt || entry.timestamp || entry.at || '').trim();
+  const txt = extractTextFromEntry(entry);
+  return `${role}|${id}|${ts}|${txt}`;
+}
+
+function buildReadBaseline(parsed) {
+  const payload = parsed?.result || parsed || {};
+  const list = extractMessageList(parsed);
+  const lastEntry = list.length ? list[list.length - 1] : null;
+  return {
+    lastId: lastEntry ? getEntryId(lastEntry) : '',
+    lastFp: lastEntry ? getEntryFingerprint(lastEntry) : '',
+    lastAssistantText: typeof payload.lastAssistantMessage === 'string' ? payload.lastAssistantMessage.trim() : '',
+    scalarText: typeof payload.text === 'string' ? payload.text.trim() : '',
+  };
+}
+
+function extractAssistantReply(parsed, baseline = null) {
+  const payload = parsed?.result || parsed || {};
+  let list = extractMessageList(parsed);
+  if (baseline && list.length > 0) {
+    let idx = -1;
+    if (baseline.lastId) {
+      idx = list.findIndex((m) => getEntryId(m) === baseline.lastId);
+    }
+    if (idx < 0 && baseline.lastFp) {
+      idx = list.map(getEntryFingerprint).lastIndexOf(baseline.lastFp);
+    }
+    if (idx >= 0) {
+      list = list.slice(idx + 1);
+    }
+  }
+  if (list.length > 0) {
     for (let i = list.length - 1; i >= 0; i--) {
       const m = list[i];
       if (!m || typeof m !== 'object') continue;
@@ -73,12 +140,15 @@ function extractAssistantReply(parsed) {
         if (text) return text;
       }
     }
+    if (baseline) return '';
   }
   if (typeof payload.lastAssistantMessage === 'string' && payload.lastAssistantMessage.trim()) {
-    return payload.lastAssistantMessage.trim();
+    const t = payload.lastAssistantMessage.trim();
+    if (!baseline || t !== baseline.lastAssistantText) return t;
   }
   if (typeof payload.text === 'string' && payload.text.trim()) {
-    return payload.text.trim();
+    const t = payload.text.trim();
+    if (!baseline || t !== baseline.scalarText) return t;
   }
   return '';
 }
@@ -86,6 +156,7 @@ function extractAssistantReply(parsed) {
 module.exports = {
   id: 'orca',
   name: 'Orca Chat Agent',
+  _internal: { resolveOrcaOptions, extractAssistantReply, buildReadBaseline, clipPromptForCliArg },
   describe(config) {
     const opts = resolveOrcaOptions(config);
     if (opts.bot) {
@@ -102,11 +173,15 @@ module.exports = {
     const reserveSession = typeof ctx.reserveSession === 'function' ? ctx.reserveSession : () => true;
     const releaseSession = typeof ctx.releaseSession === 'function' ? ctx.releaseSession : () => {};
     const cwd = config.agentCwd;
-    const totalTimeoutMs = Math.max(30000, Number(config.agentTimeoutMs) || 900000);
+    const rawTimeout = Number(config.agentTimeoutMs);
+    const totalTimeoutMs = Number.isFinite(rawTimeout) && rawTimeout > 0
+      ? Math.min(24 * 60 * 60 * 1000, Math.max(10000, rawTimeout))
+      : 900000;
     const deadline = Date.now() + totalTimeoutMs;
 
     return (async () => {
       let sessionId = normalizeSessionId(opts.agentId || taskId);
+      let justLaunched = false;
       let reservedId = '';
       const tryReserve = (id) => {
         if (!id) return false;
@@ -196,12 +271,23 @@ module.exports = {
             };
           }
           tryReserve(sessionId);
+          justLaunched = true;
         } else if (!reservedId) {
           tryReserve(sessionId);
         }
 
-        // 1. 发送消息到 Orca Chat 会话（原生 argv 数组传参，完整保留换行与特殊字符）
-        const sent = await execOrca(['agent', 'send', sessionId, promptText, '--json'], 60000, cwd, opts.bin);
+        // 在复用既有会话时记录发信前最后一条消息游标，防止 wait 结束后误读取上一轮旧回复
+        let baseline = null;
+        if (!justLaunched && sessionId) {
+          const preRead = await execOrca(['agent', 'read', sessionId, '--limit', '10', '--json'], 15000, cwd, opts.bin);
+          if (preRead.ok && preRead.parsed) {
+            baseline = buildReadBaseline(preRead.parsed);
+          }
+        }
+
+        // 1. 发送消息到 Orca Chat 会话（使用 -- 隔离开头 - 参数，超长文本安全裁剪并保留完整提示文件引用）
+        const safePrompt = clipPromptForCliArg(promptText, file);
+        const sent = await execOrca(['agent', 'send', '--json', '--', sessionId, safePrompt], 60000, cwd, opts.bin);
         if (!sent.ok) {
           return {
             ok: false,
@@ -269,7 +355,7 @@ module.exports = {
           };
         }
 
-        const text = extractAssistantReply(read.parsed);
+        const text = extractAssistantReply(read.parsed, baseline);
         return {
           ok: Boolean(text),
           error: text ? null : `orca agent read 未提取到助手回复: ${read.stdout.slice(-300)}`,

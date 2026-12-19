@@ -1,18 +1,24 @@
 const fs = require('node:fs');
 const path = require('node:path');
+const { resolveHomeContext, resolveActiveConfigPaths } = require('./configuration/paths');
 
 const CORE_DIR = path.resolve(__dirname, '..');
 const REPO_ROOT = path.resolve(CORE_DIR, '..');
+const homeCtx = resolveHomeContext({ coreDir: CORE_DIR, repoRoot: REPO_ROOT });
+const HOME_DIR = homeCtx.homeDir;
+const activeConfigPaths = resolveActiveConfigPaths(HOME_DIR);
 
 function resolveDir(envVal, fallback) {
   const raw = String(envVal || '').trim();
   if (!raw) return fallback;
-  return path.isAbsolute(raw) ? raw : path.resolve(CORE_DIR, raw);
+  return path.isAbsolute(raw) ? raw : path.resolve(HOME_DIR, raw);
 }
 
-const LEGACY_TEMP_DIR = path.join(process.env.TEMP || '.', 'weaver-callback');
-const DATA_DIR = resolveDir(process.env.DATA_DIR, path.join(CORE_DIR, 'data'));
-const LOG_DIR = resolveDir(process.env.LOG_DIR, path.join(CORE_DIR, 'logs'));
+const LEGACY_TEMP_DIR = homeCtx.disableLegacyMigration
+  ? null
+  : path.join(process.env.TEMP || '.', 'weaver-callback');
+const DATA_DIR = resolveDir(process.env.DATA_DIR, path.join(HOME_DIR, 'data'));
+const LOG_DIR = resolveDir(process.env.LOG_DIR, path.join(HOME_DIR, 'logs'));
 
 const DEFAULT_TRIGGER_WORDS = [
   // 指代 / 上下文依赖
@@ -41,6 +47,14 @@ function parseCsv(val, fallback = []) {
 const channels = parseCsv(process.env.CHANNELS, ['weaver-oa']);
 
 const config = {
+  homeDir: HOME_DIR,
+  configDir: activeConfigPaths.configDir,
+  configLayout: activeConfigPaths.layout,
+  homeSource: homeCtx.source,
+  isManaged: homeCtx.isManaged,
+  disableLegacyMigration: homeCtx.disableLegacyMigration,
+  backupsDir: homeCtx.paths.backupsDir,
+  mcpDir: homeCtx.paths.mcpDir,
   coreDir: CORE_DIR,
   weaverDir: CORE_DIR, // 兼容旧字段名
   repoRoot: REPO_ROOT,
@@ -51,12 +65,19 @@ const config = {
   // 网络监听
   port: Number(process.env.PORT || 17173),
   host: process.env.HOST || '0.0.0.0',
+  publicBaseUrl: String(process.env.PUBLIC_BASE_URL || '').trim().replace(/\/+$/, ''),
   maxBodyBytes: 5 * 1024 * 1024,
 
   // 第一层：启用的聊天平台通道插件（默认 weaver-oa，支持逗号分隔多开）
   channels,
   defaultChannel: channels[0] || 'weaver-oa',
-  channelPluginDirs: parseCsv(process.env.CHANNEL_PLUGIN_DIRS, []),
+  channelPluginDirs: (() => {
+    const userChannelsDir = path.join(HOME_DIR, 'plugins', 'channels');
+    const configured = parseCsv(process.env.CHANNEL_PLUGIN_DIRS, []);
+    return fs.existsSync(userChannelsDir) && !configured.includes(userChannelsDir)
+      ? [userChannelsDir, ...configured]
+      : configured;
+  })(),
   // 核心可选扩展插件（如 autofix-patrol、敏感词过滤、自定义指令）
   extensions: parseCsv(process.env.EXTENSIONS, []),
   extensionPluginDirs: parseCsv(process.env.EXTENSION_PLUGIN_DIRS, []),
@@ -67,7 +88,9 @@ const config = {
   // 第三层：本地 AI 运行时插件（默认 openbot，可切 orca / openmausbot 或外部插件）
   agentBackend: process.env.AGENT_BACKEND || 'openbot',
   backendPluginDirs: parseCsv(process.env.BACKEND_PLUGIN_DIRS, []),
-  agentCwd: process.env.AGENT_CWD || REPO_ROOT,
+  agentCwd: process.env.AGENT_CWD
+    ? resolveDir(process.env.AGENT_CWD, '')
+    : (homeCtx.isSourceCore ? REPO_ROOT : HOME_DIR),
   agentTimeoutMs: Number(process.env.AGENT_TIMEOUT_MS || 900000),
 
   // 通用收发与触发控制
@@ -85,9 +108,12 @@ const config = {
   agentMaxConcurrent: Math.max(1, Number(process.env.AGENT_MAX_CONCURRENT || 2)),
   tasksFile: process.env.TASKS_FILE ? resolveDir(process.env.TASKS_FILE, '') : path.join(DATA_DIR, 'tasks.json'),
   productReqsFile: process.env.PRODUCT_REQS_FILE ? resolveDir(process.env.PRODUCT_REQS_FILE, '') : path.join(DATA_DIR, 'product-requirements.json'),
+  productReplyMaxChars: Math.max(0, Number(process.env.PRODUCT_REPLY_MAX_CHARS || 0)),
   taskIdleMs: Number(process.env.TASK_IDLE_MS || 48 * 60 * 60 * 1000),
   // 任务专属 Worktree 根目录与默认 Git 策略（支持在 groups.json 按项目覆写）
-  worktreeRoot: process.env.WORKTREE_ROOT || path.join(REPO_ROOT, '..', '.worktrees'),
+  worktreeRoot: process.env.WORKTREE_ROOT
+    ? resolveDir(process.env.WORKTREE_ROOT, '')
+    : (homeCtx.isSourceCore ? path.join(REPO_ROOT, '..', '.worktrees') : homeCtx.paths.worktreeDir),
   gitBranchAuthor: String(process.env.GIT_BRANCH_AUTHOR || '').trim(),
   gitBaseBranch: String(process.env.GIT_BASE_BRANCH || 'master').trim() || 'master',
   gitTestBranches: parseCsv(process.env.GIT_TEST_BRANCHES, ['test', 'dev']),
@@ -100,8 +126,8 @@ const config = {
   worktreeGcMaxIdlePerRepo: Math.max(0, Number(process.env.WORKTREE_GC_MAX_IDLE_PER_REPO ?? 3)),
   worktreeGcLockedZombieTtlMs: Math.max(60000, Number(process.env.WORKTREE_GC_LOCKED_ZOMBIE_TTL_MS || 24 * 60 * 60 * 1000)),
   allowedTriggerUsers: parseCsv(process.env.ALLOWED_TRIGGER_USERS, []),
-  groupsConfigFile: process.env.GROUPS_CONFIG_FILE ? resolveDir(process.env.GROUPS_CONFIG_FILE, '') : path.join(CORE_DIR, 'groups.json'),
-  agentsConfigFile: process.env.AGENTS_CONFIG_FILE ? resolveDir(process.env.AGENTS_CONFIG_FILE, '') : path.join(CORE_DIR, 'agents.json'),
+  groupsConfigFile: process.env.GROUPS_CONFIG_FILE ? resolveDir(process.env.GROUPS_CONFIG_FILE, '') : activeConfigPaths.active.groupsFile,
+  agentsConfigFile: process.env.AGENTS_CONFIG_FILE ? resolveDir(process.env.AGENTS_CONFIG_FILE, '') : activeConfigPaths.active.agentsFile,
 
   // 群聊历史
   historyEnabled: process.env.HISTORY_ENABLED !== '0',

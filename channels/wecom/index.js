@@ -1,7 +1,46 @@
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
-const { inferImageExt, sanitizeFileName, migrateLegacyDataFile } = require('../../core/src/utils');
+const { inferImageExt, sanitizeFileName, migrateLegacyDataFile, safeAtomicWriteFile } = require('../../core/src/utils');
+const { fetchWithTimeout, createKeyedSendQueue, readResponseBytesWithLimit } = require('../shared');
+
+function parseWecomAesKey(rawKey) {
+  const s = String(rawKey || '').trim();
+  if (!s) return null;
+  if (/^[0-9a-fA-F]{64}$/.test(s)) {
+    return Buffer.from(s, 'hex');
+  }
+  const padded = s + '='.repeat((4 - (s.length % 4)) % 4);
+  const b64 = Buffer.from(padded, 'base64');
+  if (b64.length === 32) return b64;
+  return null;
+}
+
+function decryptWecomAes256Cbc(buf, aesKeyStr) {
+  const s = String(aesKeyStr || '').trim();
+  if (!s) return buf;
+  const key = parseWecomAesKey(s);
+  if (!key) throw new Error('企微媒体解密失败：aesKey 格式无效（需 32 字节 Base64 或 64 位 Hex）');
+  const iv = key.subarray(0, 16);
+  const decipher = crypto.createDecipheriv('aes-256-cbc', key, iv);
+  decipher.setAutoPadding(false);
+  const plain = Buffer.concat([decipher.update(buf), decipher.final()]);
+  if (!plain.length) throw new Error('企微媒体解密失败：解密后为空');
+  const pad = plain[plain.length - 1];
+  if (pad >= 1 && pad <= 32 && pad <= plain.length) {
+    let validPad = true;
+    for (let i = plain.length - pad; i < plain.length; i++) {
+      if (plain[i] !== pad) {
+        validPad = false;
+        break;
+      }
+    }
+    if (validPad) {
+      return plain.subarray(0, plain.length - pad);
+    }
+  }
+  throw new Error('企微媒体解密失败：PKCS#7 填充校验未通过');
+}
 
 function parseWecomFrame(frame) {
   const body = frame?.body || frame || {};
@@ -93,37 +132,60 @@ function createWecomChannel(coreConfig) {
     if (!chatId) return;
     chatCache[chatId] = { reqId: reqId || chatCache[chatId]?.reqId || '', chatType, updatedAt: Date.now() };
     try {
-      fs.writeFileSync(reqCacheFile, JSON.stringify(chatCache, null, 2), 'utf8');
+      safeAtomicWriteFile(reqCacheFile, JSON.stringify(chatCache, null, 2));
     } catch { /* 忽略 */ }
   }
 
   let wsClient = null;
-  let sendChain = Promise.resolve();
+  let agentManagerRef = null;
+  const sendQueue = createKeyedSendQueue();
+  let connState = 'disconnected';
+  let authenticated = false;
+  let lastInboundAt = null;
+  let lastError = '';
+  const sourceInstance = `wecom:${botId}`;
+
+  function resolveBoundAgentId() {
+    if (!agentManagerRef) return '';
+    const all = agentManagerRef.load().filter((a) => Boolean(a.channels?.wecom));
+    const exact = all.find((a) => a.channels.wecom.uid && String(a.channels.wecom.uid) === String(botId));
+    if (exact) return exact.id;
+    return all.length === 1 ? all[0].id : '';
+  }
 
   async function downloadMedia(item, destDir, isImage) {
     const url = String(item.url || '').trim();
     if (!url) return { ok: false, fileId: item.fileId, name: item.name, error: '缺少下载 url' };
     const safeId = String(item.fileId || Date.now()).replace(/[^\w.-]/g, '_');
+    const limitBytes = isImage
+      ? (coreConfig.maxDownloadImageBytes || 20 * 1024 * 1024)
+      : (coreConfig.maxDownloadFileBytes > 0 ? coreConfig.maxDownloadFileBytes : 30 * 1024 * 1024);
 
     try {
-      const res = await fetch(url);
+      const res = await fetchWithTimeout(url, {}, 45000);
       if (!res.ok) return { ok: false, fileId: item.fileId, name: item.name, error: `HTTP ${res.status}` };
-      const buf = Buffer.from(await res.arrayBuffer());
-      if (!buf.length) return { ok: false, fileId: item.fileId, name: item.name, error: '返回空文件流' };
+      const read = await readResponseBytesWithLimit(res, limitBytes, isImage ? '图片' : '文件');
+      if (!read.ok) return { ok: false, fileId: item.fileId, name: item.name, error: read.error };
+      const rawBuf = read.buf;
+      if (!rawBuf.length) return { ok: false, fileId: item.fileId, name: item.name, error: '返回空文件流' };
+      const plainBuf = item.aesKey ? decryptWecomAes256Cbc(rawBuf, item.aesKey) : rawBuf;
 
       let localPath;
       if (isImage) {
-        const ext = inferImageExt(item.name, res.headers.get('content-type') || item.mime, res.headers.get('content-disposition') || '');
+        let ext = inferImageExt(item.name, res.headers.get('content-type') || item.mime, res.headers.get('content-disposition') || '');
+        if (plainBuf.length > 4 && plainBuf[0] === 0x89 && plainBuf[1] === 0x50) ext = '.png';
+        else if (plainBuf.length > 3 && plainBuf[0] === 0xff && plainBuf[1] === 0xd8) ext = '.jpg';
+        else if (plainBuf.length > 4 && plainBuf.subarray(0, 4).toString('ascii') === 'GIF8') ext = '.gif';
         localPath = path.join(destDir, `wc_${safeId}${ext}`);
       } else {
-        if (coreConfig.maxDownloadFileBytes > 0 && buf.length > coreConfig.maxDownloadFileBytes) {
+        if (limitBytes > 0 && plainBuf.length > limitBytes) {
           return { ok: false, fileId: item.fileId, name: item.name, error: '文件超过大小上限' };
         }
         const cleanName = sanitizeFileName(item.name, item.ext);
         localPath = path.join(destDir, `wc_${safeId}_${cleanName}`);
       }
-      fs.writeFileSync(localPath, buf);
-      return { ok: true, fileId: item.fileId, name: item.name, localPath, bytes: buf.length, cached: false };
+      safeAtomicWriteFile(localPath, plainBuf);
+      return { ok: true, fileId: item.fileId, name: item.name, localPath, bytes: plainBuf.length, cached: false };
     } catch (e) {
       return { ok: false, fileId: item.fileId, name: item.name, error: e.message };
     }
@@ -155,25 +217,61 @@ function createWecomChannel(coreConfig) {
       return Boolean(chatCache[String(chatId || '').trim()]);
     },
 
+    getStatus() {
+      return {
+        state: connState,
+        authenticated,
+        lastInboundAt,
+        lastError,
+        details: {
+          sourceInstance,
+          knownChatCount: Object.keys(chatCache).length,
+        },
+      };
+    },
+
     async start(ctx) {
+      agentManagerRef = ctx.services?.agentManager || null;
       let AiBot;
       try {
         AiBot = require('@wecom/aibot-node-sdk');
         AiBot = AiBot?.default || AiBot;
       } catch {
-        throw new Error('[wecom] 尚未安装独立依赖，请先运行: node weaver/cli.js install wecom');
+        connState = 'error';
+        lastError = '尚未安装 @wecom/aibot-node-sdk 依赖';
+        throw new Error('[wecom] 尚未安装独立依赖，请先运行: node core/cli.js install wecom');
       }
 
+      connState = 'connecting';
       wsClient = new AiBot.WSClient({ botId, secret });
       wsClient.on('authenticated', () => {
+        connState = 'connected';
+        authenticated = true;
+        lastError = '';
         console.log('[wecom] 企业微信智能机器人 WebSocket 认证成功');
       });
+      if (typeof wsClient.on === 'function') {
+        wsClient.on('reconnecting', () => {
+          connState = 'reconnecting';
+          authenticated = false;
+        });
+        wsClient.on('disconnected', () => {
+          connState = 'disconnected';
+          authenticated = false;
+        });
+        wsClient.on('error', (err) => {
+          connState = 'error';
+          lastError = err?.message || String(err || 'WebSocket 错误');
+        });
+      }
 
       const handleFrame = async (frame) => {
         try {
           const parsed = parseWecomFrame(frame);
           if (!parsed.chatId) return;
+          lastInboundAt = Date.now();
           rememberChat(parsed.chatId, parsed.reqId, parsed.chatType);
+          const boundAgentId = resolveBoundAgentId();
           await ctx.onMessage({
             channel: 'wecom',
             channelName: '企业微信',
@@ -183,13 +281,17 @@ function createWecomChannel(coreConfig) {
             senderName: parsed.senderName,
             text: parsed.text,
             mentioned: parsed.mentioned,
+            agentId: boundAgentId,
+            botId,
+            botName: '企业微信智能机器人',
             images: parsed.images,
             files: parsed.files,
             ref: parsed.ref,
             dedupeSeed: parsed.msgId || parsed.text,
-            meta: { reqId: parsed.reqId, rawFrame: frame },
+            meta: { reqId: parsed.reqId, rawFrame: frame, sourceInstance, agentId: boundAgentId },
           });
         } catch (e) {
+          lastError = e.message;
           console.error('[wecom] 处理消息帧异常:', e.message);
         }
       };
@@ -199,13 +301,21 @@ function createWecomChannel(coreConfig) {
       }
 
       ctx.addDisposable(() => {
+        connState = 'disconnected';
+        authenticated = false;
         if (wsClient && typeof wsClient.disconnect === 'function') {
           try { wsClient.disconnect(); } catch { /* 忽略 */ }
         }
         wsClient = null;
       });
 
-      wsClient.connect();
+      try {
+        await Promise.resolve(wsClient.connect());
+      } catch (e) {
+        connState = 'error';
+        lastError = e?.message || String(e || '企微连接失败');
+        throw e;
+      }
     },
 
     async sendMessage({ chatId, text, markdown = true, meta = {} }) {
@@ -234,9 +344,7 @@ function createWecomChannel(coreConfig) {
         return { usedGroupToken: true };
       };
 
-      const run = sendChain.then(doSend);
-      sendChain = run.catch(() => {});
-      return run;
+      return sendQueue.enqueue(String(chatId || ''), doSend);
     },
 
     downloadImage: (img) => downloadMedia(img, coreConfig.imageDir, true),
@@ -255,5 +363,5 @@ module.exports = {
   id: 'wecom',
   name: '企业微信 (AIBot WS)',
   create: createWecomChannel,
-  _internal: { parseWecomFrame },
+  _internal: { parseWecomFrame, parseWecomAesKey, decryptWecomAes256Cbc },
 };

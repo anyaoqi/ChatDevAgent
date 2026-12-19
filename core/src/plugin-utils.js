@@ -1,14 +1,20 @@
 const fs = require('node:fs');
 const path = require('node:path');
 
+const SAFE_PLUGIN_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/;
+
 // 统一插件入口查找：支持目录型 (<dir>/<id>/index.js) 与单文件型 (<dir>/<id>.js)
-function resolvePluginEntry(id, baseDir, extraDirs = []) {
-  const searchDirs = [baseDir, ...(Array.isArray(extraDirs) ? extraDirs : [])].filter(Boolean);
+function resolvePluginEntry(id, baseDir, extraDirs = [], { extraFirst = false } = {}) {
+  const cleanId = String(id || '').trim();
+  if (!SAFE_PLUGIN_ID_RE.test(cleanId)) return null;
+  const extras = Array.isArray(extraDirs) ? extraDirs : [];
+  const searchDirs = (extraFirst ? [...extras, baseDir] : [baseDir, ...extras]).filter(Boolean);
   for (const base of searchDirs) {
-    const dirEntry = path.join(base, id, 'index.js');
-    if (fs.existsSync(dirEntry)) return dirEntry;
-    const fileEntry = path.join(base, `${id}.js`);
-    if (fs.existsSync(fileEntry)) return fileEntry;
+    const baseRoot = path.resolve(base);
+    const dirEntry = path.resolve(baseRoot, cleanId, 'index.js');
+    if (dirEntry.startsWith(baseRoot + path.sep) && fs.existsSync(dirEntry)) return dirEntry;
+    const fileEntry = path.resolve(baseRoot, `${cleanId}.js`);
+    if (fileEntry.startsWith(baseRoot + path.sep) && fs.existsSync(fileEntry)) return fileEntry;
   }
   return null;
 }
@@ -95,6 +101,7 @@ function discoverSkillExtensions(repoRoot) {
 }
 
 module.exports = {
+  SAFE_PLUGIN_ID_RE,
   resolvePluginEntry,
   discoverPlugins,
   resolveSkillDeclaredExtension,

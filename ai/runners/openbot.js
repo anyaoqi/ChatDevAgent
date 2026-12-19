@@ -21,6 +21,15 @@ function resolveOpenbotCli(config = {}) {
   for (const p of candidates) {
     if (fs.existsSync(p)) return p;
   }
+
+  // PATH 兜底发现：兼容自定义便携包或全局安装目录
+  const pathDirs = String(process.env.PATH || '').split(path.delimiter).map((s) => s.trim()).filter(Boolean);
+  for (const dir of pathDirs) {
+    for (const rel of ['openbot-cli.mjs', path.join('resources', 'cli', 'openbot-cli.mjs'), path.join('..', 'resources', 'cli', 'openbot-cli.mjs')]) {
+      const candidate = path.resolve(dir, rel);
+      if (fs.existsSync(candidate)) return candidate;
+    }
+  }
   return '';
 }
 
@@ -87,7 +96,6 @@ module.exports = {
     const minutes = Math.max(1, Math.round(timeoutMs / 60000));
 
     return (async () => {
-      // 当群发了「新会话」（taskId 为空）时，可按需触发 new-chat；首轮若已有历史聊天直接 run 即可
       const args = ['run', agent, '-', '--wait', '--timeout', `${minutes}m`, '--json'];
       const res = await execOpenbot(cliScript, args, promptText, timeoutMs + 30000, config.agentCwd);
 
@@ -104,7 +112,8 @@ module.exports = {
         };
       }
 
-      const text = extractReplyText(res.parsed) || String(res.stdout || '').trim();
+      // 若 CLI 按 JSON 返回，只从结构化字段提取正文，严禁将原始 JSON stdout 原样回发到聊天群
+      const text = res.parsed ? extractReplyText(res.parsed) : String(res.stdout || '').trim();
       const deliveryId = res.parsed?.deliveryId || res.parsed?.chatId || res.parsed?.sessionId || agent;
       return {
         ok: Boolean(text),

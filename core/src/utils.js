@@ -1,9 +1,63 @@
+const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
 
-function appendJsonl(file, obj) {
+const SLEEP_ARRAY = new Int32Array(new SharedArrayBuffer(4));
+
+function syncSleepMs(ms) {
+  if (ms > 0) {
+    Atomics.wait(SLEEP_ARRAY, 0, 0, ms);
+  }
+}
+
+function safeAtomicWriteFile(filePath, content, { encoding = 'utf8', mode } = {}) {
+  const target = path.resolve(String(filePath));
+  const dir = path.dirname(target);
+  fs.mkdirSync(dir, { recursive: true });
+  const tmpPath = `${target}.tmp.${process.pid}.${crypto.randomUUID()}`;
+  const writeOpts = mode !== undefined ? { encoding, mode } : encoding;
+
   try {
+    fs.writeFileSync(tmpPath, content, writeOpts);
+    const retryDelays = [15, 30, 60, 100, 150];
+    for (let attempt = 0; ; attempt++) {
+      try {
+        fs.renameSync(tmpPath, target);
+        break;
+      } catch (err) {
+        const transient = err && (err.code === 'EPERM' || err.code === 'EBUSY' || err.code === 'EACCES');
+        if (!transient || attempt >= retryDelays.length) {
+          throw err;
+        }
+        syncSleepMs(retryDelays[attempt]);
+      }
+    }
+    if (mode !== undefined) {
+      try { fs.chmodSync(target, mode); } catch { /* Windows 忽略 chmod */ }
+    }
+  } catch (err) {
+    try { if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath); } catch { /* ignore */ }
+    throw err;
+  }
+}
+
+function rotateJsonlIfTooLarge(file, maxBytes = 10 * 1024 * 1024) {
+  if (!file || !(maxBytes > 0)) return;
+  try {
+    const st = fs.statSync(file);
+    if (st.size <= maxBytes) return;
+    const prevFile = `${file}.prev`;
+    try { if (fs.existsSync(prevFile)) fs.unlinkSync(prevFile); } catch { /* ignore */ }
+    fs.renameSync(file, prevFile);
+  } catch {
+    // 忽略不存在或短暂占用
+  }
+}
+
+function appendJsonl(file, obj, maxBytes = 10 * 1024 * 1024) {
+  try {
+    rotateJsonlIfTooLarge(file, maxBytes);
     fs.appendFileSync(file, JSON.stringify(obj) + '\n', 'utf8');
   } catch (e) {
     console.error('[ERROR] 写日志失败', file, e.message);
@@ -68,8 +122,96 @@ function parseJsonLines(text) {
   return events;
 }
 
-function quoteShellArg(v) {
-  return `"${String(v || '').replace(/"/g, '\\"')}"`;
+function unwrapWindowsBatchShim(shimPath) {
+  try {
+    const stat = fs.statSync(shimPath);
+    if (!stat.isFile() || stat.size > 16384) {
+      return { command: shimPath, prefixArgs: [], unwrapped: false };
+    }
+    const text = fs.readFileSync(shimPath, 'utf8');
+    const dir = path.dirname(shimPath);
+    const siblingNode = path.join(dir, 'node.exe');
+    const nodeBin = fs.existsSync(siblingNode) ? siblingNode : process.execPath;
+
+    // 1. 直接 node 包装脚本（如 测试替身 "@echo off\n\".../node.exe\" \".../script.js\" %*"）
+    const directNodeMatch = /^"([^"]+\.exe)"\s+"([^"]+\.(?:[cm]?js))"\s+%\*/im.exec(text);
+    if (directNodeMatch && !directNodeMatch[1].includes('%') && !directNodeMatch[2].includes('%') && fs.existsSync(directNodeMatch[2])) {
+      return { command: directNodeMatch[1], prefixArgs: [directNodeMatch[2]], unwrapped: true };
+    }
+
+    // 2. npm/pnpm/yarn 常见 %dp0% / %~dp0 Node 垫片（如 adev.cmd、openmausbot.cmd、mirasim.cmd）
+    const dp0JsMatch = /"(?:%dp0%|%~dp0)\\([^"]+\.(?:[cm]?js))"\s+%\*/i.exec(text);
+    if (dp0JsMatch) {
+      const scriptPath = path.resolve(dir, dp0JsMatch[1]);
+      if (fs.existsSync(scriptPath)) {
+        return { command: nodeBin, prefixArgs: [scriptPath], unwrapped: true };
+      }
+    }
+
+    // 3. npm.cmd 内置 NPM_CLI_JS 垫片（SET "NPM_CLI_JS=%~dp0\node_modules\npm\bin\npm-cli.js"）
+    const npmCliMatch = /SET\s+"NPM_CLI_JS=(?:%dp0%|%~dp0)\\([^"]+\.(?:[cm]?js))"/i.exec(text);
+    if (npmCliMatch) {
+      const scriptPath = path.resolve(dir, npmCliMatch[1]);
+      if (fs.existsSync(scriptPath)) {
+        return { command: nodeBin, prefixArgs: [scriptPath], unwrapped: true };
+      }
+    }
+
+    // 4. .cmd 转发到同目录 .exe
+    const dp0ExeMatch = /"(?:%dp0%|%~dp0)\\([^"]+\.exe)"\s+%\*/i.exec(text);
+    if (dp0ExeMatch) {
+      const exePath = path.resolve(dir, dp0ExeMatch[1]);
+      if (fs.existsSync(exePath)) {
+        return { command: exePath, prefixArgs: [], unwrapped: true };
+      }
+    }
+  } catch {
+    // 忽略解包失败，由调用方按 unwrapped=false 拒绝走 cmd.exe
+  }
+  return { command: shimPath, prefixArgs: [], unwrapped: false };
+}
+
+function resolveDirectWindowsCommand(command) {
+  const raw = String(command || '').trim();
+  if (!raw) return { command: raw, prefixArgs: [], unwrapped: false };
+
+  let resolved = '';
+  const hasSep = /[\\/]/.test(raw);
+  const exts = ['.exe', '.cmd', '.bat', ''];
+
+  if (hasSep) {
+    const abs = path.resolve(raw);
+    for (const ext of ['', '.exe', '.cmd', '.bat']) {
+      const cand = ext && !abs.toLowerCase().endsWith(ext) ? `${abs}${ext}` : abs;
+      try {
+        if (fs.existsSync(cand) && fs.statSync(cand).isFile()) {
+          resolved = cand;
+          break;
+        }
+      } catch { /* ignore */ }
+    }
+  } else {
+    const pathEnv = String(process.env.PATH || process.env.Path || '');
+    const dirs = pathEnv.split(';').map((s) => s.trim().replace(/^"|"$/g, '')).filter(Boolean);
+    for (const ext of exts) {
+      if (resolved) break;
+      for (const dir of dirs) {
+        const cand = ext && !raw.toLowerCase().endsWith(ext) ? path.join(dir, `${raw}${ext}`) : path.join(dir, raw);
+        try {
+          if (fs.existsSync(cand) && fs.statSync(cand).isFile()) {
+            resolved = cand;
+            break;
+          }
+        } catch { /* ignore */ }
+      }
+    }
+  }
+
+  const target = resolved || raw;
+  if (/\.(cmd|bat)$/i.test(target)) {
+    return unwrapWindowsBatchShim(target);
+  }
+  return { command: target, prefixArgs: [], unwrapped: true };
 }
 
 function inferImageExt(name, mime, contentDisposition) {
@@ -167,54 +309,130 @@ function migrateLegacyDataFile(targetPath, legacyPaths = []) {
   return false;
 }
 
-// 通用子进程超时执行器（供 git / orca / openbot / adev 等插件共用，避免重复实现 spawn + timeout）
+// 通用子进程超时执行器（供 git / orca / openbot / adev 等插件共用；禁止经 cmd.exe/sh 拼接参数以防命令注入）
 function spawnCapture(command, args = [], opts = {}) {
   const {
     cwd,
     env,
-    shell = false,
     timeoutMs = 60000,
+    maxBufferBytes = 8 * 1024 * 1024,
     stdinText,
     label = command,
     windowsHide = true,
+    signal,
   } = opts;
 
   return new Promise((resolve) => {
+    if (signal?.aborted) {
+      return resolve({ ok: false, code: -1, timedOut: false, aborted: true, stdout: '', stderr: '', error: `${label} 已中止` });
+    }
     let stdout = '';
     let stderr = '';
+    let stdoutBytes = 0;
+    let stderrBytes = 0;
     let finished = false;
     let child;
+    const argList = Array.isArray(args) ? args.map((a) => String(a ?? '')) : [];
+    const capBytes = Number.isFinite(Number(maxBufferBytes)) && Number(maxBufferBytes) > 0
+      ? Number(maxBufferBytes)
+      : 8 * 1024 * 1024;
+
     try {
-      const hasArgs = Array.isArray(args) && args.length > 0;
-      const shellCmd = (shell && hasArgs)
-        ? [quoteShellArg(command), ...args.map(quoteShellArg)].join(' ')
-        : command;
-      child = shell
-        ? spawn(shellCmd, { cwd, env, shell: true, windowsHide, stdio: ['pipe', 'pipe', 'pipe'] })
-        : spawn(command, args, { cwd, env, shell: false, windowsHide, stdio: ['pipe', 'pipe', 'pipe'] });
+      if (process.platform === 'win32') {
+        const resolved = resolveDirectWindowsCommand(command);
+        if (!resolved.unwrapped) {
+          return resolve({
+            ok: false,
+            code: -1,
+            timedOut: false,
+            stdout: '',
+            stderr: '',
+            error: `拒绝通过 cmd.exe 执行无法解包的批处理脚本: ${command}`,
+          });
+        }
+        child = spawn(resolved.command, [...resolved.prefixArgs, ...argList], {
+          cwd,
+          env,
+          shell: false,
+          windowsHide,
+          stdio: ['pipe', 'pipe', 'pipe'],
+        });
+      } else {
+        child = spawn(command, argList, {
+          cwd,
+          env,
+          shell: false,
+          windowsHide,
+          stdio: ['pipe', 'pipe', 'pipe'],
+        });
+      }
     } catch (e) {
       return resolve({ ok: false, code: -1, timedOut: false, stdout: '', stderr: '', error: `无法启动 ${label}: ${e.message}` });
     }
 
-    const timer = timeoutMs > 0 ? setTimeout(() => {
-      if (finished) return;
-      finished = true;
-      try { child.kill(); } catch { /* 忽略 */ }
-      resolve({ ok: false, code: -1, timedOut: true, stdout, stderr, error: `${label} 超时` });
-    }, timeoutMs) : null;
+    const killProcessTree = () => {
+      try {
+        if (process.platform === 'win32' && child.pid) {
+          spawn('taskkill', ['/T', '/F', '/PID', String(child.pid)], { windowsHide: true, stdio: 'ignore' });
+        }
+        child.kill();
+      } catch { /* 忽略 */ }
+    };
 
-    if (child.stdout) child.stdout.on('data', (d) => { stdout += d.toString('utf8'); });
-    if (child.stderr) child.stderr.on('data', (d) => { stderr += d.toString('utf8'); });
-    child.on('error', (e) => {
+    let timer = null;
+    const onAbort = () => {
       if (finished) return;
       finished = true;
       if (timer) clearTimeout(timer);
+      killProcessTree();
+      resolve({ ok: false, code: -1, timedOut: false, aborted: true, stdout, stderr, error: `${label} 已中止` });
+    };
+    const cleanupHooks = () => {
+      if (timer) clearTimeout(timer);
+      if (signal && typeof signal.removeEventListener === 'function') {
+        signal.removeEventListener('abort', onAbort);
+      }
+    };
+    if (signal && typeof signal.addEventListener === 'function') {
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
+
+    timer = timeoutMs > 0 ? setTimeout(() => {
+      if (finished) return;
+      finished = true;
+      cleanupHooks();
+      killProcessTree();
+      resolve({ ok: false, code: -1, timedOut: true, stdout, stderr, error: `${label} 超时` });
+    }, timeoutMs) : null;
+
+    if (child.stdout) {
+      child.stdout.on('data', (d) => {
+        if (stdoutBytes >= capBytes) return;
+        const remain = capBytes - stdoutBytes;
+        const slice = d.length > remain ? d.subarray(0, remain) : d;
+        stdoutBytes += slice.length;
+        stdout += slice.toString('utf8');
+      });
+    }
+    if (child.stderr) {
+      child.stderr.on('data', (d) => {
+        if (stderrBytes >= capBytes) return;
+        const remain = capBytes - stderrBytes;
+        const slice = d.length > remain ? d.subarray(0, remain) : d;
+        stderrBytes += slice.length;
+        stderr += slice.toString('utf8');
+      });
+    }
+    child.on('error', (e) => {
+      if (finished) return;
+      finished = true;
+      cleanupHooks();
       resolve({ ok: false, code: -1, timedOut: false, stdout, stderr, error: `无法启动 ${label}: ${e.message}` });
     });
     child.on('close', (code) => {
       if (finished) return;
       finished = true;
-      if (timer) clearTimeout(timer);
+      cleanupHooks();
       resolve({
         ok: code === 0,
         code: code === null ? -1 : code,
@@ -226,6 +444,7 @@ function spawnCapture(command, args = [], opts = {}) {
     });
 
     if (child.stdin) {
+      child.stdin.on('error', () => { /* 子进程提前退出时忽略 EPIPE */ });
       if (stdinText !== undefined && stdinText !== null) {
         child.stdin.end(String(stdinText), 'utf8');
       } else {
@@ -237,12 +456,13 @@ function spawnCapture(command, args = [], opts = {}) {
 
 module.exports = {
   appendJsonl,
+  safeAtomicWriteFile,
   plainify,
   truncateBeforeInternalTail,
   extractExplicitPublicReply,
   extractJson,
   parseJsonLines,
-  quoteShellArg,
+  resolveDirectWindowsCommand,
   inferImageExt,
   sanitizeFileName,
   buildQuoteSummary,

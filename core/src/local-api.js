@@ -1,6 +1,13 @@
+const crypto = require('node:crypto');
 const { isLoopbackAddress, plainify } = require('./utils');
+const { createProductStore } = require('./product');
+const { timingSafeTokenEqual } = require('./local-auth');
 
-function createLocalApi({ config, storage, groupManager, agentManager, channelRegistry, trackerRegistry, taskRegistry, lockManager, workspaceManager, httpServer }) {
+function createLocalApi({ config, storage, groupManager, agentManager, channelRegistry, trackerRegistry, taskRegistry, lockManager, workspaceManager, httpServer, engine }) {
+  const productStore = createProductStore(config);
+  const expectedToken = String(
+    config?.localApiToken || (config?.disableLocalAuth ? '' : crypto.randomBytes(32).toString('hex')),
+  ).trim();
   function pickChannel(requested) {
     if (requested) return channelRegistry.get(String(requested).trim());
     const ids = channelRegistry.listIds();
@@ -36,23 +43,34 @@ function createLocalApi({ config, storage, groupManager, agentManager, channelRe
     if (!isLoopbackAddress(req.socket.remoteAddress)) {
       return sendJson(403, { ok: false, error: 'local API only accepts loopback connections' });
     }
-    // 防内网穿透（cloudflared / frpc / nginx）反代绕过本机限制
+    // 防内网穿透（cloudflared / frpc / nginx）反代与跨站 CSRF 绕过本机限制
     const hostHeader = String(req.headers.host || '').toLowerCase();
     const isLocalHost = /^(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/.test(hostHeader);
     const hasProxyHeader = Boolean(
       req.headers['cf-connecting-ip'] || req.headers['cf-ray']
       || req.headers['x-forwarded-for'] || req.headers['x-real-ip']
+      || req.headers.forwarded || req.headers.via
+      || req.headers['x-forwarded-host'] || req.headers['x-forwarded-proto']
     );
     if (!isLocalHost || hasProxyHeader) {
       return sendJson(403, { ok: false, error: 'local API rejects proxied or non-local host requests' });
+    }
+    const secFetchSite = String(req.headers['sec-fetch-site'] || '').toLowerCase();
+    if (req.headers.origin !== undefined || secFetchSite === 'cross-site') {
+      return sendJson(403, { ok: false, error: 'local API rejects cross-origin browser requests' });
     }
 
     const parsedUrl = new URL(req.url || '/', `http://127.0.0.1:${config.port}`);
     const pathname = parsedUrl.pathname;
 
     if (req.method === 'GET' && pathname === '/local/health') {
+      const queueStatus = engine && typeof engine.getQueueStatus === 'function' ? engine.getQueueStatus() : null;
       return sendJson(200, {
         ok: true,
+        pid: process.pid,
+        homeDir: config.homeDir || config.coreDir,
+        managed: Boolean(config.isManaged),
+        paused: Boolean(queueStatus?.paused),
         port: config.port,
         backend: config.agentBackend,
         channels: channelRegistry.listIds(),
@@ -75,6 +93,23 @@ function createLocalApi({ config, storage, groupManager, agentManager, channelRe
         fileDir: config.fileDir,
         knownGroups: storage.listHistoryKeys().length,
       });
+    }
+
+    if (expectedToken) {
+      const authHeader = String(req.headers.authorization || '').trim();
+      const match = /^Bearer\s+(\S+)$/i.exec(authHeader);
+      const provided = match ? match[1] : '';
+      if (!timingSafeTokenEqual(provided, expectedToken)) {
+        return sendJson(401, { ok: false, error: 'unauthorized: missing or invalid local API token' });
+      }
+    }
+
+    const methodUpper = String(req.method || 'GET').toUpperCase();
+    if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(methodUpper)) {
+      const contentType = String(req.headers['content-type'] || '').toLowerCase();
+      if (!contentType.startsWith('application/json')) {
+        return sendJson(415, { ok: false, error: 'Content-Type must be application/json' });
+      }
     }
 
     if (req.method === 'GET' && pathname === '/local/channels') {
@@ -142,7 +177,8 @@ function createLocalApi({ config, storage, groupManager, agentManager, channelRe
     if (req.method === 'GET' && pathname === '/local/history') {
       const scid = String(parsedUrl.searchParams.get('scid') || parsedUrl.searchParams.get('chatId') || '').trim();
       const channel = String(parsedUrl.searchParams.get('channel') || '').trim() || (pickChannel()?.id || defaultChannel);
-      const limit = Math.max(1, Math.min(200, Number(parsedUrl.searchParams.get('limit') || 30)));
+      const rawLimit = Number(parsedUrl.searchParams.get('limit'));
+      const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.max(1, Math.min(200, Math.floor(rawLimit))) : 30;
       if (!scid) return sendJson(400, { ok: false, error: 'missing query param: scid' });
       const all = storage.readHistory(channel, scid);
       const messages = all.slice(-limit);
@@ -187,7 +223,8 @@ function createLocalApi({ config, storage, groupManager, agentManager, channelRe
         return sendJson(200, { ok: true, pushed: false, dryRun: true, channel: ch.id, text, scid: scid || null });
       }
       try {
-        const meta = { ...(body?.meta || {}) };
+        const meta = { ...(body?.meta && typeof body.meta === 'object' ? body.meta : {}) };
+        delete meta.sessionWebhook;
         if (body?.robotToken) meta.robotToken = body.robotToken;
         const agentId = String(body?.agentId || body?.agent || meta.agentId || '').trim();
         if (agentId) meta.agentId = agentId;
@@ -230,7 +267,7 @@ function createLocalApi({ config, storage, groupManager, agentManager, channelRe
 
     if (req.method === 'GET' && pathname === '/local/tracker/items') {
       const tr = pickTracker(parsedUrl.searchParams.get('tracker'));
-      if (!tr) return sendJson(400, { ok: false, error: '未启用任务系统插件（请在 core/.env 中设置 TRACKERS=adev）' });
+      if (!tr) return sendJson(400, { ok: false, error: '未启用任务系统插件（请在 config/app.json 的 modules.trackers 添加 adev 或设置 TRACKERS=adev）' });
       const res = await tr.listItems({
         kind: parsedUrl.searchParams.get('kind') || 'bug',
         mine: parsedUrl.searchParams.get('mine') === '1' || parsedUrl.searchParams.get('mine') === 'true',
@@ -248,7 +285,7 @@ function createLocalApi({ config, storage, groupManager, agentManager, channelRe
       if (!id) return sendJson(400, { ok: false, error: 'missing query param: id' });
       const tr = pickTracker(parsedUrl.searchParams.get('tracker'));
       if (!tr || typeof tr.showItem !== 'function') {
-        return sendJson(400, { ok: false, error: '未启用任务系统插件（请在 core/.env 中设置 TRACKERS=adev）' });
+        return sendJson(400, { ok: false, error: '未启用任务系统插件（请在 config/app.json 的 modules.trackers 添加 adev 或设置 TRACKERS=adev）' });
       }
       const res = await tr.showItem(id, {
         kind: parsedUrl.searchParams.get('kind') || '',
@@ -344,7 +381,7 @@ function createLocalApi({ config, storage, groupManager, agentManager, channelRe
           desc: body?.desc || '',
           branch: body?.branch || '',
           existingBranch: body?.existingBranch || '',
-          baseBranch: body?.baseBranch || 'master',
+          baseBranch: body?.baseBranch || '',
           module: body?.module || '',
           version: body?.version || '',
           user: body?.user || '',
@@ -379,7 +416,7 @@ function createLocalApi({ config, storage, groupManager, agentManager, channelRe
           taskId: body?.taskId || '',
           repo: body?.repo || '',
           branch: body?.branch || '',
-          targetBranch: body?.targetBranch || 'test',
+          targetBranch: body?.targetBranch || '',
           push: body?.push !== false,
           dryRun: Boolean(body?.dryRun),
           waitMs: Math.max(0, Math.min(25000, Number(body?.waitSec ?? 20) * 1000)),
@@ -404,12 +441,153 @@ function createLocalApi({ config, storage, groupManager, agentManager, channelRe
     }
 
     if (workspaceManager && (req.method === 'GET' || req.method === 'POST') && pathname === '/local/wt/gc') {
+      if (req.method === 'GET' && parsedUrl.searchParams.get('apply') === '1') {
+        return sendJson(405, {
+          ok: false,
+          error: 'GET /local/wt/gc 仅允许预览（dryRun），实际清理必须使用 POST /local/wt/gc',
+        });
+      }
       const dryRun = req.method === 'GET'
-        ? parsedUrl.searchParams.get('apply') !== '1'
+        ? true
         : body?.dryRun !== false && body?.apply !== true;
       const repo = req.method === 'GET' ? (parsedUrl.searchParams.get('repo') || '') : (body?.repo || '');
       const r = await workspaceManager.gcWorktrees({ dryRun, repo });
       return sendJson(r.ok ? 200 : 500, r);
+    }
+
+    // 产品需求池本机接口（供 weaver-mcp 零路径依赖调用，同步兼容 cli.js req）
+    if (req.method === 'GET' && pathname === '/local/req/list') {
+      const rawLimit = Number(parsedUrl.searchParams.get('limit'));
+      const items = productStore.list({
+        open: parsedUrl.searchParams.get('open') === '1',
+        status: parsedUrl.searchParams.get('status') || '',
+        project: parsedUrl.searchParams.get('project') || '',
+        limit: Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(200, Math.floor(rawLimit)) : 30,
+      });
+      return sendJson(200, { ok: true, count: items.length, items });
+    }
+
+    if (req.method === 'GET' && pathname === '/local/req/find') {
+      const title = parsedUrl.searchParams.get('title') || '';
+      if (!title.trim()) return sendJson(400, { ok: false, error: '缺少必填参数 title' });
+      const rawThr = Number(parsedUrl.searchParams.get('threshold'));
+      const rawLimit = Number(parsedUrl.searchParams.get('limit'));
+      const items = productStore.findSimilar({
+        title,
+        project: parsedUrl.searchParams.get('project') || '',
+        threshold: Number.isFinite(rawThr) ? rawThr : 0.25,
+        limit: Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(50, Math.floor(rawLimit)) : 8,
+      });
+      return sendJson(200, { ok: true, count: items.length, items });
+    }
+
+    if (req.method === 'GET' && pathname === '/local/req/show') {
+      const id = String(parsedUrl.searchParams.get('id') || '').trim();
+      if (!id) return sendJson(400, { ok: false, error: '缺少需求 ID' });
+      const item = productStore.get(id);
+      if (!item) return sendJson(404, { ok: false, error: `未找到需求：${id}` });
+      return sendJson(200, { ok: true, item, summary: productStore.summarize(item) });
+    }
+
+    if (req.method === 'POST' && pathname === '/local/req/create') {
+      try {
+        const item = productStore.create({
+          title: body?.title || '',
+          project: body?.project || '',
+          type: body?.type || 'REQUIREMENT',
+          priority: body?.priority || 'NORMAL',
+          description: body?.description || '',
+          status: body?.status || 'clarifying',
+          acceptanceCriteria: body?.acceptanceCriteria,
+          chatId: body?.chatId || '',
+          chatName: body?.chatName || '',
+          senderId: body?.senderId || '',
+          senderName: body?.senderName || '',
+          owner: body?.owner || '',
+          note: body?.note || '',
+        });
+        return sendJson(200, { ok: true, item });
+      } catch (e) {
+        return sendJson(400, { ok: false, error: e.message });
+      }
+    }
+
+    if (req.method === 'POST' && pathname === '/local/req/update') {
+      const id = String(body?.id || '').trim();
+      if (!id) return sendJson(400, { ok: false, error: '缺少需求 ID' });
+      try {
+        const patch = { ...(body || {}) };
+        delete patch.id;
+        const item = productStore.update(id, patch);
+        return sendJson(200, { ok: true, item });
+      } catch (e) {
+        return sendJson(400, { ok: false, error: e.message });
+      }
+    }
+
+    if (req.method === 'POST' && pathname === '/local/req/close') {
+      const id = String(body?.id || '').trim();
+      if (!id) return sendJson(400, { ok: false, error: '缺少需求 ID' });
+      try {
+        const item = productStore.close(id, body?.reason || '');
+        return sendJson(200, { ok: true, item });
+      } catch (e) {
+        return sendJson(400, { ok: false, error: e.message });
+      }
+    }
+
+    if (req.method === 'POST' && pathname === '/local/req/dispatch') {
+      const id = String(body?.id || '').trim();
+      if (!id) return sendJson(400, { ok: false, error: '缺少需求 ID' });
+      const item = productStore.get(id);
+      if (!item) return sendJson(404, { ok: false, error: `未找到需求：${id}` });
+      if (item.status === 'dispatched' && item.externalId) {
+        return sendJson(200, { ok: true, item, alreadyDispatched: true });
+      }
+      if (!Array.isArray(item.acceptanceCriteria) || !item.acceptanceCriteria.length) {
+        return sendJson(400, { ok: false, error: `需求 ${item.id} 缺少验收标准，请先补齐验收标准` });
+      }
+      const trackerId = String(body?.tracker || 'adev').trim() || 'adev';
+      let tracker = pickTracker(trackerId);
+      if (!tracker && trackerId === 'adev') {
+        try {
+          tracker = require('../plugins/trackers/adev').create(config);
+        } catch {
+          tracker = null;
+        }
+      }
+      if (!tracker || typeof tracker.createRequirement !== 'function') {
+        return sendJson(400, { ok: false, error: `任务系统插件 ${trackerId} 不可用或不支持创建需求` });
+      }
+      try {
+        const r = await tracker.createRequirement({
+          title: item.title,
+          project: body?.project || item.project,
+          description: item.description,
+          type: item.type,
+          priority: item.priority,
+          acceptanceCriteria: item.acceptanceCriteria,
+          taskType: body?.taskType || '其他',
+          subdomain: body?.subdomain || '',
+          plannedStart: body?.plannedStart || '',
+          plannedEnd: body?.plannedEnd || '',
+          storyPoints: body?.storyPoints !== undefined ? Number(body.storyPoints) : 1,
+          assigneeId: body?.assigneeId,
+        });
+        if (!r || !r.ok) {
+          return sendJson(502, { ok: false, error: `派发失败：${r?.error || '未知错误'}` });
+        }
+        const extRef = r.id ? `#${r.id}` : (r.code || '已创建');
+        const updated = productStore.markDispatched(item.id, {
+          externalSystem: trackerId,
+          externalId: r.id || '',
+          externalCode: r.code || '',
+          note: `已派发到 ${trackerId}（通用任务）: ${extRef}`,
+        });
+        return sendJson(200, { ok: true, item: updated, external: { system: trackerId, id: r.id || '', code: r.code || '' } });
+      } catch (e) {
+        return sendJson(500, { ok: false, error: `派发失败：${e.message}` });
+      }
     }
 
     return sendJson(404, { ok: false, error: `unknown local endpoint: ${req.method} ${pathname}` });

@@ -16,6 +16,10 @@ const {
   upsertPersistedWatch,
   loadPersistedWatches,
   pendingChoices,
+  activeWatches,
+  isPermanentWaitError,
+  resolveWaitRetryTiming,
+  computeWaitRetryDelayMs,
 } = mira._internal;
 
 const TARGET = {
@@ -562,6 +566,261 @@ test('parseChoiceIndices & resolveChoiceReplyAnnotation & run: 群聊回复编�
     assert.equal(pendingChoices.has(choiceKey), false);
   } finally {
     pendingChoices.delete(choiceKey);
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+function createFakeMiraCli(tmpDir, scriptSource) {
+  const fakeScript = path.join(tmpDir, 'fake-mirasim.js');
+  fs.writeFileSync(fakeScript, scriptSource, 'utf8');
+  const fakeCli = process.platform === 'win32'
+    ? path.join(tmpDir, 'fake-mirasim.cmd')
+    : path.join(tmpDir, 'fake-mirasim.sh');
+  if (process.platform === 'win32') {
+    fs.writeFileSync(fakeCli, `@echo off\r\n"${process.execPath}" "${fakeScript}" %*\r\n`, 'utf8');
+  } else {
+    fs.writeFileSync(fakeCli, `#!/bin/sh\nexec "${process.execPath}" "${fakeScript}" "$@"\n`, { mode: 0o755 });
+  }
+  return fakeCli;
+}
+
+test('isPermanentWaitError & computeWaitRetryDelayMs: 区分永久用法错误与重启瞬态失败并计算退避时长', () => {
+  assert.equal(isPermanentWaitError({ code: 64, stderr: 'unknown flag' }), true);
+  assert.equal(isPermanentWaitError({ code: 1, stderr: 'there is no room g-missing' }), true);
+  assert.equal(isPermanentWaitError({ code: 1, stderr: 'dm-x#99 is not a message' }), true);
+  assert.equal(isPermanentWaitError({ code: 1, stderr: '--after is a message number' }), true);
+  assert.equal(isPermanentWaitError({ code: 1, stderr: 'Mira restarting / EBUSY' }), false);
+  assert.equal(isPermanentWaitError({ code: -1, error: 'spawn EACCES' }), false);
+  assert.equal(isPermanentWaitError({ code: 3221225786, stderr: 'process terminated' }), false);
+
+  assert.deepEqual(resolveWaitRetryTiming({ miraWaitRetryBaseMs: 0, miraWaitRetryMaxMs: 50 }), { baseMs: 0, maxMs: 50 });
+  const timing = resolveWaitRetryTiming({ miraWaitRetryBaseMs: 20, miraWaitRetryMaxMs: 50 });
+  assert.deepEqual(timing, { baseMs: 20, maxMs: 50 });
+  assert.equal(computeWaitRetryDelayMs(1, timing), 20);
+  assert.equal(computeWaitRetryDelayMs(2, timing), 40);
+  assert.equal(computeWaitRetryDelayMs(3, timing), 50);
+  assert.equal(computeWaitRetryDelayMs(4, timing), 50);
+  assert.equal(computeWaitRetryDelayMs(2, timing, 15), 15);
+  assert.equal(computeWaitRetryDelayMs(2, timing, -5), 0);
+});
+
+test('ensureBackgroundWatch: Mira 重启导致 chat wait 连续非 0 退出时不删持久化监听，恢复后正常回推群回复', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mira-restart-watch-'));
+  const watchFile = path.join(tmpDir, 'mira-watches.json');
+  const stateFile = path.join(tmpDir, 'state.json');
+  const watchKey = `${TARGET.room}#272`;
+  const expectedPublicReply = '首页已改为默认显示「我的关注」，已提测，请在测试环境验证。';
+
+  const fakeCli = createFakeMiraCli(tmpDir, [
+    'const fs = require("node:fs");',
+    `const watchFile = ${JSON.stringify(watchFile)};`,
+    `const stateFile = ${JSON.stringify(stateFile)};`,
+    `const watchKey = ${JSON.stringify(watchKey)};`,
+    'const state = fs.existsSync(stateFile) ? JSON.parse(fs.readFileSync(stateFile, "utf8")) : { waitCalls: 0, watchPresentOnCall: {} };',
+    'state.waitCalls += 1;',
+    'const call = state.waitCalls;',
+    'let hasWatch = false;',
+    'try { hasWatch = Boolean(JSON.parse(fs.readFileSync(watchFile, "utf8"))[watchKey]); } catch {}',
+    'state.watchPresentOnCall[String(call)] = hasWatch;',
+    'fs.writeFileSync(stateFile, JSON.stringify(state), "utf8");',
+    'if (call === 1) {',
+    '  console.error("mirasim: cannot start Mira.exe (EBUSY)");',
+    '  process.exit(1);',
+    '}',
+    'if (call === 2) {',
+    '  console.error("Mira process terminated during restart");',
+    '  process.exit(1);',
+    '}',
+    'if (call === 3) {',
+    '  console.log(JSON.stringify({ seq: 286, kind: "message", by: "ai-dev-agent", thread: 272, text: "This request was interrupted — picking it up again.", card: { type: "assist", state: "taken", request: 273, session: "claude:s272", reason: "host-restart" } }));',
+    '  process.exit(0);',
+    '}',
+    'if (call === 4) {',
+    `  const body = "已完成排查并提测。\\n\\n【群回复】${expectedPublicReply}【/群回复】";`,
+    '  console.log(JSON.stringify({ seq: 292, kind: "message", by: "ai-dev-agent", thread: 272, reply: 284, text: body, card: { type: "assist", state: "done", session: "claude:s272" } }));',
+    '  console.log(JSON.stringify({ seq: 293, kind: "message", by: "ai-dev-agent", reply: 270, text: body, card: { type: "task-end", state: "done", record: 272, session: "claude:s272" } }));',
+    '  process.exit(0);',
+    '}',
+    'process.exit(2);',
+  ].join('\n'));
+
+  try {
+    upsertPersistedWatch(watchFile, {
+      key: watchKey,
+      room: TARGET.room,
+      assistant: 'dev-agent',
+      assistantUid: 'ai-dev-agent',
+      asUid: 'usr_test',
+      dispatchSeq: 272,
+      reqSeq: 270,
+      afterSeq: 274,
+      requirePublicTag: false,
+      pushedReplies: [],
+      pushedCount: 0,
+      pendingHanded: false,
+      delivery: {
+        channel: 'weaver-oa',
+        chatId: '1796363260900000259',
+        senderId: '1302358814345781419',
+        agentId: 'dev-a',
+        requirePublicTag: false,
+        question: '首页改为默认显示我的关注',
+        atUsers: [],
+        replyMsgId: '',
+        meta: { agentId: 'dev-a', robotToken: 'tok' },
+      },
+      createdAt: Date.now() - 60000,
+      updatedAt: Date.now() - 30000,
+      hardDeadline: Date.now() + 600000,
+    });
+
+    const delivered = [];
+    const res = await mira.resume(
+      {
+        miraCliPath: fakeCli,
+        miraWatchFile: watchFile,
+        agentTimeoutMs: 60000,
+        miraWaitRetryBaseMs: 20,
+        miraWaitRetryMaxMs: 50,
+      },
+      {
+        deliverBackgroundReply: async (delivery, background) => {
+          delivered.push({ delivery, background });
+        },
+      }
+    );
+
+    assert.equal(res.resumed, 1);
+    const active = activeWatches.get(watchKey);
+    if (active?.promise) await active.promise;
+
+    const state = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
+    assert.equal(state.waitCalls, 4);
+    assert.equal(state.watchPresentOnCall['2'], true);
+    assert.equal(state.watchPresentOnCall['3'], true);
+
+    assert.equal(delivered.length, 1);
+    assert.equal(delivered[0].delivery.chatId, '1796363260900000259');
+    assert.equal(delivered[0].background.text, expectedPublicReply);
+    assert.deepEqual(loadPersistedWatches(watchFile), {});
+  } finally {
+    activeWatches.delete(watchKey);
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('ensureBackgroundWatch: 遇到永久性 CLI 用法错误（exit code 64）立即退出并清理监听', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mira-perm-err-'));
+  const watchFile = path.join(tmpDir, 'mira-watches.json');
+  const stateFile = path.join(tmpDir, 'state.json');
+  const watchKey = `${TARGET.room}#501`;
+
+  const fakeCli = createFakeMiraCli(tmpDir, [
+    'const fs = require("node:fs");',
+    `const stateFile = ${JSON.stringify(stateFile)};`,
+    'const state = fs.existsSync(stateFile) ? JSON.parse(fs.readFileSync(stateFile, "utf8")) : { waitCalls: 0 };',
+    'state.waitCalls += 1;',
+    'fs.writeFileSync(stateFile, JSON.stringify(state), "utf8");',
+    'console.error("mirasim chat: unknown flag --bad");',
+    'process.exit(64);',
+  ].join('\n'));
+
+  try {
+    upsertPersistedWatch(watchFile, {
+      key: watchKey,
+      room: TARGET.room,
+      assistant: 'dev-agent',
+      assistantUid: 'ai-dev-agent',
+      asUid: 'usr_test',
+      dispatchSeq: 501,
+      reqSeq: 500,
+      afterSeq: 501,
+      delivery: { channel: 'weaver-oa', chatId: '1796363260900000259' },
+      hardDeadline: Date.now() + 600000,
+    });
+
+    await mira.resume(
+      {
+        miraCliPath: fakeCli,
+        miraWatchFile: watchFile,
+        agentTimeoutMs: 60000,
+        miraWaitRetryBaseMs: 20,
+        miraWaitRetryMaxMs: 50,
+      },
+      { deliverBackgroundReply: async () => {} }
+    );
+
+    const active = activeWatches.get(watchKey);
+    if (active?.promise) await active.promise;
+
+    const state = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
+    assert.equal(state.waitCalls, 1);
+    assert.deepEqual(loadPersistedWatches(watchFile), {});
+  } finally {
+    activeWatches.delete(watchKey);
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('runInChatMode: 主会话等待期间遇 Mira 重启瞬态失败时自动退避重试且不重复 post', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mira-sync-retry-'));
+  const stateFile = path.join(tmpDir, 'state.json');
+
+  const fakeCli = createFakeMiraCli(tmpDir, [
+    'const fs = require("node:fs");',
+    `const stateFile = ${JSON.stringify(stateFile)};`,
+    'const args = process.argv.slice(2);',
+    'const state = fs.existsSync(stateFile) ? JSON.parse(fs.readFileSync(stateFile, "utf8")) : { postCount: 0, waitCount: 0 };',
+    'if (args[0] === "chat" && args[1] === "post") {',
+    '  state.postCount += 1;',
+    '  fs.writeFileSync(stateFile, JSON.stringify(state), "utf8");',
+    '  console.log(JSON.stringify({ ok: true, seq: 300 }));',
+    '  process.exit(0);',
+    '}',
+    'if (args[0] === "chat" && args[1] === "wait") {',
+    '  state.waitCount += 1;',
+    '  fs.writeFileSync(stateFile, JSON.stringify(state), "utf8");',
+    '  if (state.waitCount === 1) {',
+    '    console.error("Mira restarting");',
+    '    process.exit(1);',
+    '  }',
+    '  console.log(JSON.stringify({ seq: 301, kind: "message", by: "ai-dev-agent", reply: 300, text: "重启后同步回复成功", card: { type: "assist", state: "done", request: 300, session: "claude:main" } }));',
+    '  process.exit(0);',
+    '}',
+    'process.exit(2);',
+  ].join('\n'));
+
+  try {
+    const res = await mira.run(
+      '[消息内容]\n发版成功了吗',
+      null,
+      null,
+      [],
+      {
+        miraCliPath: fakeCli,
+        miraMode: 'chat',
+        miraAssistant: 'dev-agent',
+        miraChatRoom: TARGET.room,
+        miraChatAs: TARGET.asUid,
+        agentTimeoutMs: 60000,
+        miraWaitRetryBaseMs: 20,
+        miraWaitRetryMaxMs: 50,
+      },
+      {
+        channel: 'weaver-oa',
+        chatId: 'chat-300',
+        senderName: '杨奇',
+        groupName: 'OORS项目-敏捷需求开发',
+        question: '发版成功了吗',
+      }
+    );
+
+    const state = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
+    assert.equal(res.ok, true);
+    assert.equal(res.text, '重启后同步回复成功');
+    assert.equal(state.postCount, 1);
+    assert.equal(state.waitCount, 2);
+  } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });

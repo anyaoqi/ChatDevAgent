@@ -12,7 +12,7 @@ function createChannelRegistry(config) {
 
   function loadEnabled() {
     for (const id of config.channels) {
-      const entry = resolvePluginEntry(id, __dirname, config.channelPluginDirs);
+      const entry = resolvePluginEntry(id, __dirname, config.channelPluginDirs, { extraFirst: true });
       if (!entry) {
         const hint = PLANNED_CHANNELS[id] || `未在 channels/${id}/ 找到插件入口`;
         throw new Error(`无法加载聊天平台插件 "${id}"：${hint}`);

@@ -14,7 +14,16 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const ROOT = path.resolve(__dirname, '..', '..');
-const DIST = path.join(__dirname, 'dist');
+function resolveOutDir(argv = process.argv.slice(2)) {
+  const idx = argv.indexOf('--out');
+  if (idx >= 0 && argv[idx + 1]) {
+    return path.resolve(argv[idx + 1]);
+  }
+  const eq = argv.find((a) => String(a).startsWith('--out='));
+  if (eq) return path.resolve(eq.slice('--out='.length));
+  return path.join(__dirname, 'dist');
+}
+const DIST = resolveOutDir();
 const MIRA_JOB_LIMIT = 2000;
 
 function readClean(relPath) {

@@ -162,3 +162,33 @@ test('utils.extractExplicitPublicReply: 提取显式群回复标签并截断内�
   assert.equal(extractExplicitPublicReply(raw), '已将两个任务状态改为已完成。');
   assert.equal(extractExplicitPublicReply('普通回复内容'), '');
 });
+
+test('product-workflow 扩展: PRODUCT_REPLY_MAX_CHARS 注入提示并在 beforeReply 对启用扩展的 Agent 截断', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ext-reply-limit-'));
+  const reqsFile = path.join(tmpDir, 'product-requirements.json');
+  const hooks = {};
+  const ctx = {
+    services: { config: { productReqsFile: reqsFile, productReplyMaxChars: 50 } },
+    registerCommand: () => {},
+    on: (ev, fn) => { hooks[ev] = fn; },
+  };
+  productWorkflowExt.register(ctx);
+
+  try {
+    const promptWithLimit = await hooks.beforePrompt('原始消息', { agent: { id: 'p1', extensions: ['product-workflow'] } });
+    assert.match(promptWithLimit, /\[群回复字数上限\] 对外群回复正文控制在 50 字以内/);
+
+    const promptOther = await hooks.beforePrompt('原始消息', { agent: { id: 'd1', extensions: [] } });
+    assert.equal(promptOther, '原始消息');
+
+    const longText = '第一句已经把本次订单与库存模块需求核查的最终结论完整说明白了，请先确认。后面是一大段非常冗长的补充描述，用来测试超过五十个字符时是否会优先按句末标点进行自然截断。';
+    const trimmed = await hooks.beforeReply(longText, { agent: { id: 'p1', extensions: ['product-workflow'] } });
+    assert.ok(trimmed.length <= 50);
+    assert.equal(trimmed, '第一句已经把本次订单与库存模块需求核查的最终结论完整说明白了，请先确认。');
+
+    const untouched = await hooks.beforeReply(longText, { agent: { id: 'd1', extensions: [] } });
+    assert.equal(untouched, longText);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

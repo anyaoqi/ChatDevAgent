@@ -5,29 +5,156 @@
 // 环境变量：
 //   WEAVER_LOCAL_URL  本机 weaver 服务地址，默认 http://127.0.0.1:17173
 
-const BASE_URL = (process.env.WEAVER_LOCAL_URL || 'http://127.0.0.1:17173').replace(/\/+$/, '');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+
 const SERVER_INFO = { name: 'weaver-oa', version: '1.0.0' };
 const PROTOCOL_VERSION = '2024-11-05';
+
+function getCandidateHomeDirs() {
+  const managedHome = process.env.LOCALAPPDATA
+    ? path.join(process.env.LOCALAPPDATA, 'ChatDevAgent')
+    : path.join(os.homedir(), '.chatdevagent');
+  return [
+    process.env.CHATDEV_HOME ? path.resolve(process.env.CHATDEV_HOME) : '',
+    managedHome,
+    path.resolve(__dirname, '../../../core'),
+  ].filter(Boolean);
+}
+
+function readConfiguredPortFromHome(homeDir) {
+  if (!homeDir) return null;
+  try {
+    const localEnvPath = path.join(homeDir, 'config', 'local.env');
+    if (fs.existsSync(localEnvPath)) {
+      const txt = fs.readFileSync(localEnvPath, 'utf8');
+      for (const line of txt.split(/\r?\n/)) {
+        const m = /^\s*PORT\s*=\s*["']?(\d+)["']?\s*(?:#.*)?$/.exec(line);
+        if (m) {
+          const p = Number(m[1]);
+          if (Number.isInteger(p) && p > 0 && p <= 65535) return p;
+        }
+      }
+    }
+  } catch { /* ignore */ }
+  try {
+    const appJsonPath = path.join(homeDir, 'config', 'app.json');
+    if (fs.existsSync(appJsonPath)) {
+      const cfg = JSON.parse(fs.readFileSync(appJsonPath, 'utf8'));
+      const raw = cfg?.port ?? cfg?.server?.port;
+      const p = Number(raw);
+      if (Number.isInteger(p) && p > 0 && p <= 65535) return p;
+    }
+  } catch { /* ignore */ }
+  return null;
+}
+
+function resolveBaseUrl() {
+  const explicit = String(process.env.WEAVER_LOCAL_URL || '').trim();
+  if (explicit) return explicit.replace(/\/+$/, '');
+
+  const homes = getCandidateHomeDirs();
+  for (const homeDir of homes) {
+    const tokenRec = readLocalTokenFromFile(path.join(homeDir, 'data', '.local-api-token'));
+    if (tokenRec?.port && isPidAlive(tokenRec.pid)) {
+      return `http://127.0.0.1:${tokenRec.port}`;
+    }
+  }
+  for (const homeDir of homes) {
+    const port = readConfiguredPortFromHome(homeDir);
+    if (port) return `http://127.0.0.1:${port}`;
+  }
+  return 'http://127.0.0.1:17173';
+}
+
+function isPidAlive(pid) {
+  const n = Number(pid);
+  if (!Number.isInteger(n) || n <= 0) return false;
+  try {
+    process.kill(n, 0);
+    return true;
+  } catch (e) {
+    return e?.code === 'EPERM';
+  }
+}
+
+function readLocalTokenFromFile(filePath) {
+  if (!filePath) return null;
+  try {
+    if (!fs.existsSync(filePath)) return null;
+    const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+    const token = typeof parsed?.token === 'string' ? parsed.token.trim() : '';
+    if (!token) return null;
+    return { token, port: Number(parsed?.port) || null, pid: Number(parsed?.pid) || null };
+  } catch {
+    return null;
+  }
+}
+
+function resolveLocalApiToken(baseUrl = resolveBaseUrl()) {
+  const envToken = String(process.env.CHATDEV_LOCAL_TOKEN || '').trim();
+  if (envToken) return envToken;
+
+  const envFile = String(process.env.CHATDEV_LOCAL_TOKEN_FILE || '').trim();
+  if (envFile) {
+    const rec = readLocalTokenFromFile(envFile);
+    if (rec?.token) return rec.token;
+  }
+
+  let targetPort = null;
+  try {
+    const u = new URL(baseUrl);
+    targetPort = Number(u.port || (u.protocol === 'https:' ? 443 : 80));
+  } catch { /* ignore */ }
+
+  const candidates = getCandidateHomeDirs().map((h) => path.join(h, 'data'));
+
+  let best = null;
+  let bestRank = -1;
+  for (const dir of candidates) {
+    const rec = readLocalTokenFromFile(path.join(dir, '.local-api-token'));
+    if (!rec?.token) continue;
+    const portMatch = Boolean(targetPort && rec.port === targetPort);
+    const alive = isPidAlive(rec.pid);
+    const rank = (portMatch && alive) ? 4 : portMatch ? 3 : alive ? 2 : 1;
+    if (rank > bestRank) {
+      best = rec;
+      bestRank = rank;
+      if (rank === 4) break;
+    }
+  }
+  return best?.token || '';
+}
 
 const TOOLS = [
   {
     name: 'oa_list_groups',
-    description: '列出当前本地 weaver 服务已接入/记录的泛微 OA 群列表，包括群 ID（scid）、群名称、关联项目及仓库路径、最近消息数。',
+    description: '列出当前本地 weaver 服务已接入/记录的聊天群列表（默认返回全平台，可按 channel 过滤），包括群 ID（scid）、群名称、关联项目及仓库路径、最近消息数。',
     inputSchema: {
       type: 'object',
-      properties: {},
+      properties: {
+        channel: {
+          type: 'string',
+          description: '可选，按平台过滤（如 weaver-oa / dingtalk / feishu / wecom / wechat）',
+        },
+      },
       additionalProperties: false,
     },
   },
   {
     name: 'oa_get_group_history',
-    description: '获取指定泛微 OA 群的最近聊天记录与已下载的本地图片路径，用于了解群内讨论上下文或查看客户发的截图。',
+    description: '获取指定聊天群的最近聊天记录与已下载的本地图片路径，用于了解群内讨论上下文或查看客户发的截图。',
     inputSchema: {
       type: 'object',
       properties: {
         scid: {
           type: 'string',
-          description: '泛微 OA 群 ID（可先通过 oa_list_groups 查询）',
+          description: '目标群 ID（可先通过 oa_list_groups 查询）',
+        },
+        channel: {
+          type: 'string',
+          description: '可选，聊天平台 ID（如 weaver-oa / dingtalk / feishu / wecom / wechat）',
         },
         limit: {
           type: 'number',
@@ -40,13 +167,17 @@ const TOOLS = [
   },
   {
     name: 'oa_download_image',
-    description: '按泛微 OA 文件 ID（fileId）下载群图片到本地临时目录，返回本地绝对路径供读图工具查看。',
+    description: '按媒体文件 ID（fileId）下载群图片到本地临时目录，返回本地绝对路径供读图工具查看。',
     inputSchema: {
       type: 'object',
       properties: {
         fileId: {
           type: 'string',
-          description: '泛微 OA 回调中的图片资源 ID（img.src / fileId）',
+          description: '图片资源 ID（img.src / fileId）',
+        },
+        channel: {
+          type: 'string',
+          description: '可选，来源聊天平台 ID（如 weaver-oa / dingtalk / feishu / wecom / wechat）',
         },
         name: {
           type: 'string',
@@ -59,17 +190,21 @@ const TOOLS = [
   },
   {
     name: 'oa_send_group_message',
-    description: '向指定泛微 OA 群发送回复消息。支持原生气泡引用（传 replyMsgId）与 @ 提问人（传 atUsers）。请遵守 oa-group-reply 规范（通俗中文、不暴露技术细节、简短≤150字）。',
+    description: '向指定群发送回复消息。支持原生气泡引用（传 replyMsgId）与 @ 提问人（传 atUsers）。请遵守 oa-group-reply 规范（通俗中文、不暴露技术细节、简短≤150字）。',
     inputSchema: {
       type: 'object',
       properties: {
         scid: {
           type: 'string',
-          description: '目标 OA 群 ID（建议传入以确保发到正确群聊）',
+          description: '目标群 ID（建议传入以确保发到正确群聊）',
+        },
+        channel: {
+          type: 'string',
+          description: '可选，目标聊天平台 ID（如 weaver-oa / dingtalk / feishu / wecom / wechat）',
         },
         text: {
           type: 'string',
-          description: '要发送到 OA 群的回复内容',
+          description: '要发送到群的回复内容',
         },
         agentId: {
           type: 'string',
@@ -230,20 +365,135 @@ const TOOLS = [
       additionalProperties: false,
     },
   },
+  {
+    name: 'req_list',
+    description: '查看本机产品需求池列表（可只看未关闭或按项目/状态筛选）。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        open: { type: 'boolean', description: '仅查看未关闭需求（默认 true）' },
+        project: { type: 'string', description: '可选，按项目代号筛选' },
+        status: { type: 'string', description: '可选，按状态筛选（draft / clarifying / ready / dispatched / closed）' },
+        limit: { type: 'number', description: '返回条数上限，默认 20' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'req_find',
+    description: '在产品需求池按标题查重相似需求。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        title: { type: 'string', description: '要查重的需求标题' },
+        project: { type: 'string', description: '可选，限定项目代号' },
+        limit: { type: 'number', description: '返回条数上限，默认 8' },
+      },
+      required: ['title'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'req_show',
+    description: '查看指定产品需求详情与历史修订记录。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        id: { type: 'string', description: '需求 ID（如 REQ-20261215-001）' },
+      },
+      required: ['id'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'req_create',
+    description: '在产品需求池新建需求记录（信息未明时先设为 clarifying）。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        title: { type: 'string', description: '需求标题' },
+        project: { type: 'string', description: '所属项目代号' },
+        type: { type: 'string', description: 'REQUIREMENT（默认）或 BUG' },
+        priority: { type: 'string', description: 'LOW / NORMAL（默认）/ HIGH / URGENT' },
+        description: { type: 'string', description: '需求背景与详细描述' },
+        status: { type: 'string', description: 'draft / clarifying（默认）/ ready' },
+        acceptanceCriteria: { type: 'array', items: { type: 'string' }, description: '可选，验收标准列表' },
+        chatId: { type: 'string', description: '可选，来源群 ID' },
+        chatName: { type: 'string', description: '可选，来源群名称' },
+        senderName: { type: 'string', description: '可选，提出人姓名' },
+      },
+      required: ['title'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'req_update',
+    description: '更新需求描述、验收标准（addCriteria / setCriteria）或状态（如 ready）。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        id: { type: 'string', description: '需求 ID' },
+        title: { type: 'string' },
+        project: { type: 'string' },
+        description: { type: 'string' },
+        status: { type: 'string', description: 'draft / clarifying / ready / closed' },
+        addCriteria: { type: 'array', items: { type: 'string' }, description: '追加验收标准' },
+        setCriteria: { type: 'array', items: { type: 'string' }, description: '全量替换验收标准' },
+        note: { type: 'string', description: '变更备注' },
+      },
+      required: ['id'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'req_dispatch',
+    description: '将已整理验收标准的需求派发到敏捷系统创建通用任务，并回写外部编号。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        id: { type: 'string', description: '需求 ID' },
+        project: { type: 'string', description: '可选，覆盖项目代号' },
+        taskType: { type: 'string', description: '通用任务类型，默认「其他」' },
+        tracker: { type: 'string', description: '任务系统插件 ID，默认 adev' },
+      },
+      required: ['id'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'req_close',
+    description: '关闭产品需求记录。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        id: { type: 'string', description: '需求 ID' },
+        reason: { type: 'string', description: '关闭原因' },
+      },
+      required: ['id'],
+      additionalProperties: false,
+    },
+  },
 ];
 
-async function callWeaverRaw(method, endpoint, body) {
-  const url = `${BASE_URL}${endpoint}`;
-  const opts = { method, headers: {} };
-  if (body !== undefined) {
-    opts.headers['Content-Type'] = 'application/json';
-    opts.body = JSON.stringify(body);
+async function callWeaverRaw(method, endpoint, body, timeoutMs = 30000) {
+  const baseUrl = resolveBaseUrl();
+  const url = `${baseUrl}${endpoint}`;
+  const headers = {};
+  const token = resolveLocalApiToken(baseUrl);
+  if (token) {
+    headers.Authorization = `Bearer ${token}`;
+  }
+  const opts = { method, headers, signal: AbortSignal.timeout(timeoutMs) };
+  const isMutating = ['POST', 'PUT', 'PATCH', 'DELETE'].includes(String(method || 'GET').toUpperCase());
+  if (body !== undefined || isMutating) {
+    headers['Content-Type'] = 'application/json';
+    opts.body = JSON.stringify(body ?? {});
   }
   let res;
   try {
     res = await fetch(url, opts);
   } catch (e) {
-    throw new Error(`无法连接本机核心服务（${BASE_URL}）：${e.message}。请先启动本地 core/start.bat 或 core/start-bg.bat。`);
+    throw new Error(`无法连接本机核心服务（${baseUrl}）：${e.message}。请先在 ChatDevAgent 桌面端启动服务（或源码下运行 core/start.bat）。`);
   }
   const text = await res.text();
   let data;
@@ -251,8 +501,8 @@ async function callWeaverRaw(method, endpoint, body) {
   return { status: res.status, ok: res.ok, data };
 }
 
-async function callWeaver(method, endpoint, body) {
-  const { status, ok, data } = await callWeaverRaw(method, endpoint, body);
+async function callWeaver(method, endpoint, body, timeoutMs = 30000) {
+  const { status, ok, data } = await callWeaverRaw(method, endpoint, body, timeoutMs);
   if (!ok || data.ok === false) {
     const fallback = typeof data.raw === 'string' ? data.raw.slice(0, 200) : '';
     throw new Error(data.error || `weaver 返回 HTTP ${status}: ${fallback}`);
@@ -260,33 +510,50 @@ async function callWeaver(method, endpoint, body) {
   return data;
 }
 
+function formatRawResult(res) {
+  return {
+    text: JSON.stringify(res?.data ?? {}, null, 2),
+    isError: !res?.ok || res?.data?.ok === false,
+  };
+}
+
 async function executeTool(name, args = {}) {
   switch (name) {
     case 'oa_list_groups': {
-      const data = await callWeaver('GET', '/local/groups');
-      return JSON.stringify(data.groups || [], null, 2);
+      const qs = new URLSearchParams();
+      if (args.channel) qs.set('channel', String(args.channel).trim());
+      const q = qs.toString();
+      const data = await callWeaver('GET', `/local/groups${q ? `?${q}` : ''}`);
+      return { text: JSON.stringify(data.groups || [], null, 2), isError: false };
     }
     case 'oa_get_group_history': {
       const scid = String(args.scid || '').trim();
       if (!scid) throw new Error('缺少参数 scid');
       const limit = Number(args.limit || 30);
-      const data = await callWeaver('GET', `/local/history?scid=${encodeURIComponent(scid)}&limit=${encodeURIComponent(limit)}`);
-      return JSON.stringify({
-        scid: data.scid,
-        groupName: data.groupName,
-        projects: data.projects,
-        total: data.total,
-        messages: data.messages,
-      }, null, 2);
+      const qs = new URLSearchParams({ scid, limit: String(limit) });
+      if (args.channel) qs.set('channel', String(args.channel).trim());
+      const data = await callWeaver('GET', `/local/history?${qs.toString()}`);
+      return {
+        text: JSON.stringify({
+          scid: data.scid,
+          groupName: data.groupName,
+          projects: data.projects,
+          total: data.total,
+          messages: data.messages,
+        }, null, 2),
+        isError: false,
+      };
     }
     case 'oa_download_image': {
       const fileId = String(args.fileId || '').trim();
       if (!fileId) throw new Error('缺少参数 fileId');
-      const data = await callWeaver('POST', '/local/download-image', {
+      const payload = {
         fileId,
         name: args.name ? String(args.name) : '',
-      });
-      return JSON.stringify(data, null, 2);
+      };
+      if (args.channel) payload.channel = String(args.channel).trim();
+      const data = await callWeaver('POST', '/local/download-image', payload, 45000);
+      return { text: JSON.stringify(data, null, 2), isError: false };
     }
     case 'oa_send_group_message': {
       const text = String(args.text || '').trim();
@@ -296,11 +563,12 @@ async function executeTool(name, args = {}) {
         text,
         markdown: args.markdown !== undefined ? Boolean(args.markdown) : true,
       };
+      if (args.channel) payload.channel = String(args.channel).trim();
       if (args.replyMsgId) payload.replyMsgId = String(args.replyMsgId).trim();
       if (args.agentId) payload.agentId = String(args.agentId).trim();
       if (Array.isArray(args.atUsers) && args.atUsers.length) payload.atUsers = args.atUsers;
       const data = await callWeaver('POST', '/local/send', payload);
-      return JSON.stringify(data, null, 2);
+      return { text: JSON.stringify(data, null, 2), isError: false };
     }
     case 'tracker_list_items': {
       const qs = new URLSearchParams();
@@ -311,124 +579,268 @@ async function executeTool(name, args = {}) {
       if (args.keyword) qs.set('keyword', String(args.keyword));
       if (args.size) qs.set('size', String(args.size));
       const data = await callWeaver('GET', `/local/tracker/items?${qs.toString()}`);
-      return JSON.stringify(data, null, 2);
+      return { text: JSON.stringify(data, null, 2), isError: false };
     }
     case 'tracker_show_item': {
       const id = String(args.id || '').trim();
       if (!id) throw new Error('缺少参数 id');
       const qs = new URLSearchParams({ id });
       if (args.kind) qs.set('kind', String(args.kind));
-      const data = await callWeaver('GET', `/local/tracker/item?${qs.toString()}`);
-      return JSON.stringify(data, null, 2);
+      const data = await callWeaver('GET', `/local/tracker/item?${qs.toString()}`, undefined, 45000);
+      return { text: JSON.stringify(data, null, 2), isError: false };
     }
     case 'wt_open': {
-      const { data } = await callWeaverRaw('POST', '/local/wt/open', args);
-      return JSON.stringify(data, null, 2);
+      return formatRawResult(await callWeaverRaw('POST', '/local/wt/open', args, 60000));
     }
     case 'wt_register': {
-      const { data } = await callWeaverRaw('POST', '/local/wt/register', args);
-      return JSON.stringify(data, null, 2);
+      return formatRawResult(await callWeaverRaw('POST', '/local/wt/register', args));
     }
     case 'wt_check': {
       const qs = new URLSearchParams();
       if (args.taskId) qs.set('taskId', String(args.taskId));
       if (args.repo) qs.set('repo', String(args.repo));
-      const { data } = await callWeaverRaw('GET', `/local/wt/check?${qs.toString()}`);
-      return JSON.stringify(data, null, 2);
+      return formatRawResult(await callWeaverRaw('GET', `/local/wt/check?${qs.toString()}`));
     }
     case 'wt_merge_test': {
-      const { data } = await callWeaverRaw('POST', '/local/wt/merge-test', args);
-      return JSON.stringify(data, null, 2);
+      return formatRawResult(await callWeaverRaw('POST', '/local/wt/merge-test', args, 60000));
     }
     case 'wt_close': {
-      const { data } = await callWeaverRaw('POST', '/local/wt/close', args);
-      return JSON.stringify(data, null, 2);
+      return formatRawResult(await callWeaverRaw('POST', '/local/wt/close', args));
+    }
+    case 'req_list': {
+      const qs = new URLSearchParams();
+      if (args.open !== false) qs.set('open', '1');
+      if (args.project) qs.set('project', String(args.project));
+      if (args.status) qs.set('status', String(args.status));
+      if (args.limit) qs.set('limit', String(args.limit));
+      return formatRawResult(await callWeaverRaw('GET', `/local/req/list?${qs.toString()}`));
+    }
+    case 'req_find': {
+      const qs = new URLSearchParams({ title: String(args.title || '') });
+      if (args.project) qs.set('project', String(args.project));
+      if (args.limit) qs.set('limit', String(args.limit));
+      return formatRawResult(await callWeaverRaw('GET', `/local/req/find?${qs.toString()}`));
+    }
+    case 'req_show': {
+      const qs = new URLSearchParams({ id: String(args.id || '') });
+      return formatRawResult(await callWeaverRaw('GET', `/local/req/show?${qs.toString()}`));
+    }
+    case 'req_create': {
+      return formatRawResult(await callWeaverRaw('POST', '/local/req/create', args));
+    }
+    case 'req_update': {
+      return formatRawResult(await callWeaverRaw('POST', '/local/req/update', args));
+    }
+    case 'req_dispatch': {
+      return formatRawResult(await callWeaverRaw('POST', '/local/req/dispatch', args));
+    }
+    case 'req_close': {
+      return formatRawResult(await callWeaverRaw('POST', '/local/req/close', args));
     }
     default:
       throw new Error(`未知工具: ${name}`);
   }
 }
 
-function sendMessage(msg) {
-  process.stdout.write(JSON.stringify(msg) + '\n');
-}
+function createMcpSession({ write = (s) => process.stdout.write(s), onIdleExit = null, exec = executeTool } = {}) {
+  let defaultFrameMode = 'ndjson';
+  let rxBuf = Buffer.alloc(0);
+  let stdinEnded = false;
+  let inFlightCount = 0;
 
-function sendResult(id, result) {
-  sendMessage({ jsonrpc: '2.0', id, result });
-}
+  function sendMessage(msg, mode = defaultFrameMode) {
+    const json = JSON.stringify(msg);
+    if (mode === 'content-length') {
+      const len = Buffer.byteLength(json, 'utf8');
+      write(`Content-Length: ${len}\r\n\r\n${json}`);
+      return;
+    }
+    write(`${json}\n`);
+  }
 
-function sendError(id, code, message) {
-  sendMessage({ jsonrpc: '2.0', id, error: { code, message } });
-}
+  function sendResult(id, result, mode) {
+    sendMessage({ jsonrpc: '2.0', id, result }, mode);
+  }
 
-async function handleRequest(msg) {
-  if (!msg || typeof msg !== 'object') return;
-  const { id, method, params } = msg;
-  const hasId = id !== undefined && id !== null;
+  function sendError(id, code, message, mode) {
+    sendMessage({ jsonrpc: '2.0', id, error: { code, message } }, mode);
+  }
 
-  try {
-    if (method === 'initialize') {
-      const clientVersion = params?.protocolVersion || PROTOCOL_VERSION;
-      return sendResult(id, {
-        protocolVersion: clientVersion,
-        capabilities: { tools: {} },
-        serverInfo: SERVER_INFO,
+  function maybeExit() {
+    if (stdinEnded && inFlightCount === 0 && typeof onIdleExit === 'function') {
+      onIdleExit();
+    }
+  }
+
+  async function handleRequest(msg, mode) {
+    if (!msg || typeof msg !== 'object') return;
+    const { id, method, params } = msg;
+    const hasId = id !== undefined && id !== null;
+
+    try {
+      if (method === 'initialize') {
+        const clientVersion = params?.protocolVersion || PROTOCOL_VERSION;
+        return sendResult(id, {
+          protocolVersion: clientVersion,
+          capabilities: { tools: {} },
+          serverInfo: SERVER_INFO,
+        }, mode);
+      }
+      if (method === 'notifications/initialized' || method === 'notifications/cancelled') {
+        return;
+      }
+      if (method === 'ping') {
+        if (hasId) sendResult(id, {}, mode);
+        return;
+      }
+      if (method === 'tools/list') {
+        return sendResult(id, { tools: TOOLS }, mode);
+      }
+      if (method === 'tools/call') {
+        const toolName = params?.name;
+        const toolArgs = params?.arguments || {};
+        try {
+          const out = await exec(toolName, toolArgs);
+          const text = typeof out === 'string' ? out : String(out?.text ?? '');
+          const isError = typeof out === 'string' ? false : Boolean(out?.isError);
+          return sendResult(id, { content: [{ type: 'text', text }], isError }, mode);
+        } catch (e) {
+          return sendResult(id, { content: [{ type: 'text', text: `调用失败: ${e.message}` }], isError: true }, mode);
+        }
+      }
+      if (hasId) {
+        sendError(id, -32601, `Method not found: ${method}`, mode);
+      }
+    } catch (e) {
+      if (hasId) sendError(id, -32603, e.message || 'Internal error', mode);
+    }
+  }
+
+  function dispatchParsed(rawJsonStr, mode) {
+    let parsed;
+    try {
+      parsed = JSON.parse(rawJsonStr);
+    } catch {
+      sendError(null, -32700, 'Parse error', mode);
+      return;
+    }
+    inFlightCount += 1;
+    Promise.resolve(handleRequest(parsed, mode))
+      .catch(() => {})
+      .finally(() => {
+        inFlightCount = Math.max(0, inFlightCount - 1);
+        maybeExit();
       });
-    }
-    if (method === 'notifications/initialized' || method === 'notifications/cancelled') {
-      return;
-    }
-    if (method === 'ping') {
-      if (hasId) sendResult(id, {});
-      return;
-    }
-    if (method === 'tools/list') {
-      return sendResult(id, { tools: TOOLS });
-    }
-    if (method === 'tools/call') {
-      const toolName = params?.name;
-      const toolArgs = params?.arguments || {};
-      try {
-        const text = await executeTool(toolName, toolArgs);
-        return sendResult(id, { content: [{ type: 'text', text }], isError: false });
-      } catch (e) {
-        return sendResult(id, { content: [{ type: 'text', text: `调用失败: ${e.message}` }], isError: true });
+  }
+
+  function parseHeaderContentLength(headerStr) {
+    let len = null;
+    for (const line of headerStr.split(/\r?\n/)) {
+      const idx = line.indexOf(':');
+      if (idx <= 0) continue;
+      const key = line.slice(0, idx).trim().toLowerCase();
+      if (key === 'content-length') {
+        const val = Number(line.slice(idx + 1).trim());
+        if (Number.isInteger(val) && val >= 0) len = val;
       }
     }
-    if (hasId) {
-      sendError(id, -32601, `Method not found: ${method}`);
-    }
-  } catch (e) {
-    if (hasId) sendError(id, -32603, e.message || 'Internal error');
+    return len;
   }
+
+  function drainBuffer({ flushTail = false } = {}) {
+    while (rxBuf.length > 0) {
+      // 跳过帧间前导空白换行
+      let skip = 0;
+      while (skip < rxBuf.length && (rxBuf[skip] === 0x0d || rxBuf[skip] === 0x0a)) skip++;
+      if (skip > 0) rxBuf = rxBuf.subarray(skip);
+      if (rxBuf.length === 0) break;
+
+      const startsLikeJson = rxBuf[0] === 0x7b /* { */ || rxBuf[0] === 0x5b /* [ */;
+      if (!startsLikeJson) {
+        const idxCRLF = rxBuf.indexOf('\r\n\r\n');
+        const idxLF = rxBuf.indexOf('\n\n');
+        let sepIdx = -1;
+        let sepLen = 0;
+        if (idxCRLF >= 0 && (idxLF < 0 || idxCRLF < idxLF)) {
+          sepIdx = idxCRLF;
+          sepLen = 4;
+        } else if (idxLF >= 0) {
+          sepIdx = idxLF;
+          sepLen = 2;
+        }
+
+        if (sepIdx >= 0) {
+          const headerStr = rxBuf.subarray(0, sepIdx).toString('utf8');
+          const contentLen = parseHeaderContentLength(headerStr);
+          if (contentLen !== null) {
+            defaultFrameMode = 'content-length';
+            const bodyStart = sepIdx + sepLen;
+            if (rxBuf.length < bodyStart + contentLen) {
+              break; // 等待剩余字节到达
+            }
+            const bodyStr = rxBuf.subarray(bodyStart, bodyStart + contentLen).toString('utf8');
+            rxBuf = rxBuf.subarray(bodyStart + contentLen);
+            dispatchParsed(bodyStr, 'content-length');
+            continue;
+          }
+          // 既无 Content-Length 的非 JSON 多行块：按首行损坏处理并返回 -32700
+        } else {
+          // 尚未收到完整双换行分隔符：若当前首行含冒号（如 Content-Type / Content-Length 头）且尚未到流结束，继续等待
+          const nlIdx = rxBuf.indexOf(0x0a);
+          const firstLine = (nlIdx >= 0 ? rxBuf.subarray(0, nlIdx) : rxBuf).toString('utf8');
+          if (!flushTail && (nlIdx < 0 || /^[a-zA-Z0-9-]+\s*:/.test(firstLine))) {
+            break;
+          }
+        }
+      }
+
+      const nlIdx = rxBuf.indexOf(0x0a);
+      if (nlIdx < 0) {
+        if (!flushTail) break;
+        const tailStr = rxBuf.toString('utf8').trim();
+        rxBuf = Buffer.alloc(0);
+        if (tailStr) {
+          defaultFrameMode = 'ndjson';
+          dispatchParsed(tailStr, 'ndjson');
+        }
+        break;
+      }
+
+      const lineStr = rxBuf.subarray(0, nlIdx).toString('utf8').trim();
+      rxBuf = rxBuf.subarray(nlIdx + 1);
+      if (!lineStr) continue;
+      defaultFrameMode = 'ndjson';
+      dispatchParsed(lineStr, 'ndjson');
+    }
+  }
+
+  return {
+    pushChunk(chunk) {
+      const bufChunk = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), 'utf8');
+      rxBuf = rxBuf.length ? Buffer.concat([rxBuf, bufChunk]) : bufChunk;
+      drainBuffer({ flushTail: false });
+    },
+    end() {
+      stdinEnded = true;
+      drainBuffer({ flushTail: true });
+      maybeExit();
+    },
+    getInFlightCount: () => inFlightCount,
+  };
 }
 
-// 兼容换行分隔 JSON-RPC 与 Content-Length 帧头两种 stdio 传输格式
-let buffer = '';
-process.stdin.setEncoding('utf8');
-process.stdin.on('data', (chunk) => {
-  buffer += chunk;
-  while (true) {
-    if (/^Content-Length:\s*\d+/i.test(buffer)) {
-      const headerEnd = buffer.indexOf('\r\n\r\n');
-      if (headerEnd < 0) break;
-      const header = buffer.slice(0, headerEnd);
-      const m = /Content-Length:\s*(\d+)/i.exec(header);
-      const len = m ? Number(m[1]) : 0;
-      const bodyStart = headerEnd + 4;
-      if (Buffer.byteLength(buffer.slice(bodyStart), 'utf8') < len) break;
-      const bodyStr = Buffer.from(buffer.slice(bodyStart), 'utf8').subarray(0, len).toString('utf8');
-      buffer = buffer.slice(bodyStart + bodyStr.length);
-      try { handleRequest(JSON.parse(bodyStr)); } catch { /* 忽略非法包 */ }
-      continue;
-    }
-    const nl = buffer.indexOf('\n');
-    if (nl < 0) break;
-    const line = buffer.slice(0, nl).trim();
-    buffer = buffer.slice(nl + 1);
-    if (!line) continue;
-    try { handleRequest(JSON.parse(line)); } catch { /* 忽略非 JSON 行 */ }
-  }
-});
+if (require.main === module) {
+  const session = createMcpSession({
+    onIdleExit: () => process.exit(0),
+  });
+  process.stdin.on('data', (chunk) => session.pushChunk(chunk));
+  process.stdin.on('end', () => session.end());
+}
 
-process.stdin.on('end', () => process.exit(0));
+module.exports = {
+  TOOLS,
+  resolveBaseUrl,
+  resolveLocalApiToken,
+  executeTool,
+  createMcpSession,
+};

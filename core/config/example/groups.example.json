@@ -1,5 +1,5 @@
 {
-  "_comment": "业务项目、本地仓库路径、Git 分支策略与群聊映射配置（复制为 groups.json 后生效，支持热重载）。allowedUsers 只控制谁可直接 @机器人；delegates 配置各 Agent 代答的人员（people）及独立触发白名单（allowedTriggerUsers），两套规则互不干扰。",
+  "_comment": "业务项目、本地仓库路径、Git 分支策略与群聊映射配置（复制为 core/config/groups.json 后生效，支持热重载）。allowedUsers 只控制谁可直接 @机器人；delegates 配置各 Agent 代答的人员（people）及独立触发白名单（allowedTriggerUsers），两套规则互不干扰。",
   "projects": {
     "DEMO": {
       "name": "示例业务系统",
@@ -13,7 +13,7 @@
     }
   },
   "groups": {
-    "1000000000000000001": {
+    "weaver-oa:1000000000000000001": {
       "name": "示例测试群",
       "projects": ["DEMO"],
       "agents": [],
@@ -21,13 +21,13 @@
       "note": "",
       "delegates": [
         {
-          "agentId": "product-beichen",
+          "agentId": "product",
           "enabled": true,
           "people": [
             {
               "uid": "",
-              "name": "胡杰",
-              "aliases": ["胡杰"]
+              "name": "产品负责人",
+              "aliases": ["产品负责人"]
             }
           ],
           "allowedTriggerUsers": ["*"]

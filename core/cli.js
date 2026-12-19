@@ -11,10 +11,20 @@ const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 
 const CORE_DIR = __dirname;
+const {
+  getDefaultDesktopHome,
+  resolveHomeContext,
+  readConfiguration,
+  previewConfigLayoutMigration,
+  migrateConfigLayout,
+} = require('./src/configuration');
 const { loadWeaverEnv } = require('./src/env');
-const { discoverPlugins, discoverSkillExtensions } = require('./src/plugin-utils');
+const { SAFE_PLUGIN_ID_RE, discoverPlugins, discoverSkillExtensions } = require('./src/plugin-utils');
+const { resolveDirectWindowsCommand } = require('./src/utils');
+const { readLocalApiToken } = require('./src/local-auth');
 
-loadWeaverEnv(CORE_DIR);
+const homeCtx = resolveHomeContext({ coreDir: CORE_DIR });
+loadWeaverEnv(homeCtx.homeDir);
 const config = require('./src/config');
 
 function cmdList() {
@@ -70,11 +80,40 @@ function cmdList() {
   }
 }
 
+function getLocalAuthHeaders(includeJson = false, extraDataDirs = []) {
+  const defaultDesktopHome = getDefaultDesktopHome();
+  const tok = readLocalApiToken(
+    [
+      ...(Array.isArray(extraDataDirs) ? extraDataDirs : []),
+      config.dataDir,
+      homeCtx?.homeDir ? path.join(homeCtx.homeDir, 'data') : '',
+      defaultDesktopHome ? path.join(defaultDesktopHome, 'data') : '',
+    ],
+    { port: config.port },
+  );
+  const headers = {};
+  if (includeJson) headers['Content-Type'] = 'application/json';
+  if (tok.token) headers.Authorization = `Bearer ${tok.token}`;
+  return headers;
+}
+
 async function cmdStatus() {
   const base = `http://127.0.0.1:${config.port}`;
   try {
-    const health = await fetch(`${base}/local/health`).then((r) => r.json());
-    const channels = await fetch(`${base}/local/channels`).then((r) => r.json());
+    const healthRes = await fetch(`${base}/local/health`);
+    const health = await healthRes.json();
+    if (!healthRes.ok) {
+      throw new Error(health.error || `HTTP ${healthRes.status}`);
+    }
+    const authHeaders = getLocalAuthHeaders(
+      false,
+      health?.homeDir ? [path.join(String(health.homeDir), 'data')] : [],
+    );
+    const channelsRes = await fetch(`${base}/local/channels`, { headers: authHeaders });
+    const channels = await channelsRes.json();
+    if (!channelsRes.ok) {
+      throw new Error(channels.error || `HTTP ${channelsRes.status}`);
+    }
     console.log(`[运行中] ${base}`);
     console.log(`  当前后端: ${health.backend}`);
     console.log(`  已启用通道: ${(health.channels || []).join(', ')}`);
@@ -94,24 +133,53 @@ async function cmdStatus() {
   }
 }
 
+function resolveSafeChannelDir(target) {
+  const cleanTarget = String(target || '').trim();
+  if (!SAFE_PLUGIN_ID_RE.test(cleanTarget)) {
+    return { ok: false, error: `非法的通道插件标识: ${target}` };
+  }
+  const baseRoot = path.resolve(config.channelsDir);
+  const dir = path.resolve(baseRoot, cleanTarget);
+  if (!dir.startsWith(baseRoot + path.sep)) {
+    return { ok: false, error: `通道插件路径越界: ${target}` };
+  }
+  return { ok: true, id: cleanTarget, dir };
+}
+
 function cmdInstall(target) {
   if (!target) {
     console.error('用法: node core/cli.js install <channel-id>');
     process.exit(1);
   }
-  const dir = path.join(config.channelsDir, target);
+  const checked = resolveSafeChannelDir(target);
+  if (!checked.ok) {
+    console.error(checked.error);
+    process.exit(1);
+  }
+  const dir = checked.dir;
   const pkg = path.join(dir, 'package.json');
   if (!fs.existsSync(dir)) {
     console.error(`未找到通道插件目录: ${dir}`);
     process.exit(1);
   }
   if (!fs.existsSync(pkg)) {
-    console.log(`通道插件 "${target}" 无需外部 npm 依赖（零依赖）。`);
+    console.log(`通道插件 "${checked.id}" 无需外部 npm 依赖（零依赖）。`);
     return;
   }
-  console.log(`正在为通道插件 "${target}" 安装独立依赖（${dir}）...`);
-  const r = spawnSync('npm', ['install', '--omit=dev'], { cwd: dir, stdio: 'inherit', shell: true });
-  process.exit(r.status || 0);
+  console.log(`正在为通道插件 "${checked.id}" 安装独立依赖（${dir}）...`);
+  const npmCmd = process.platform === 'win32'
+    ? resolveDirectWindowsCommand('npm')
+    : { command: 'npm', prefixArgs: [], unwrapped: true };
+  if (!npmCmd.unwrapped) {
+    console.error('无法解析 npm 可执行文件（已禁止通过 cmd.exe 执行）');
+    process.exit(1);
+  }
+  const r = spawnSync(
+    npmCmd.command,
+    [...npmCmd.prefixArgs, 'install', '--omit=dev', '--ignore-scripts'],
+    { cwd: dir, stdio: 'inherit', shell: false },
+  );
+  process.exit(r.status === null ? 1 : r.status);
 }
 
 async function cmdLogin(target) {
@@ -119,14 +187,19 @@ async function cmdLogin(target) {
     console.error('用法: node core/cli.js login <channel-id>');
     process.exit(1);
   }
-  const entry = path.join(config.channelsDir, target, 'index.js');
+  const checked = resolveSafeChannelDir(target);
+  if (!checked.ok) {
+    console.error(checked.error);
+    process.exit(1);
+  }
+  const entry = path.join(checked.dir, 'index.js');
   if (!fs.existsSync(entry)) {
-    console.error(`通道插件 "${target}" 尚未安装（未找到 ${entry}）。`);
+    console.error(`通道插件 "${checked.id}" 尚未安装（未找到 ${entry}）。`);
     process.exit(1);
   }
   const mod = require(entry);
   if (typeof mod.login !== 'function') {
-    console.log(`通道插件 "${target}" 无需单独扫码登录，请在 core/.env 配置对应环境变量后启动。`);
+    console.log(`通道插件 "${checked.id}" 无需单独扫码登录，请在 config/app.json 与 config/secrets.env 配置对应参数后启动。`);
     return;
   }
   await mod.login(config);
@@ -153,10 +226,11 @@ function parseFlags(args) {
 
 async function callApi(method, apiPath, body) {
   const base = `http://127.0.0.1:${config.port}`;
+  const isMutating = ['POST', 'PUT', 'PATCH', 'DELETE'].includes(String(method || 'GET').toUpperCase());
   const res = await fetch(base + apiPath, {
     method,
-    headers: { 'Content-Type': 'application/json' },
-    body: body ? JSON.stringify(body) : undefined,
+    headers: getLocalAuthHeaders(isMutating),
+    body: isMutating ? JSON.stringify(body ?? {}) : undefined,
   });
   const data = await res.json().catch(() => ({}));
   return { status: res.status, data };
@@ -231,7 +305,7 @@ async function cmdWt(sub, rest) {
       desc: one('desc') || '',
       branch: one('branch') || '',
       existingBranch: one('existing-branch') || '',
-      baseBranch: one('base') || 'master',
+      baseBranch: one('base') || '',
       module: one('module') || '',
       version: one('version') || '',
       user: one('user') || '',
@@ -279,7 +353,7 @@ async function cmdWt(sub, rest) {
       taskId: one('task') || '',
       repo: one('repo') || pos[0] || '',
       branch: one('branch') || '',
-      targetBranch: one('target') || 'test',
+      targetBranch: one('target') || '',
       push: !flags['no-push'],
       dryRun: Boolean(flags['dry-run']),
       waitSec: 15,
@@ -625,8 +699,85 @@ async function cmdReq(sub, rest) {
   process.exitCode = 2;
 }
 
+async function cmdConfig(sub, args = []) {
+  const action = String(sub || 'status').trim().toLowerCase();
+  const hasFlag = (name) => args.includes(`--${name}`);
+
+  if (action === 'status' || action === 'show') {
+    const snap = readConfiguration(homeCtx.homeDir, { includePreviews: false });
+    console.log(`数据根目录: ${snap.homeDir}`);
+    console.log(`配置目录:   ${snap.configDir}`);
+    console.log(`当前布局:   ${snap.layout}${snap.needsMigration ? '（可迁移到统一 config/ 目录）' : ''}`);
+    if (snap.legacyFilesPresent.length > 0) {
+      console.log(`待整理旧文件: ${snap.legacyFilesPresent.join(', ')}`);
+    }
+    console.log('\n配置文件路径:');
+    for (const [key, label] of [
+      ['app', '应用配置'],
+      ['secrets', '敏感凭证'],
+      ['local', '本机覆盖'],
+      ['agents', '连接绑定'],
+      ['groups', '群与项目'],
+      ['desktop', '桌面偏好'],
+    ]) {
+      const f = snap.files[key];
+      const flag = f?.exists ? '已存在' : '未创建';
+      console.log(`  - ${label} (${f?.relativePath || key}): [${flag}] ${f?.path || ''}`);
+    }
+    return;
+  }
+
+  if (action === 'migrate') {
+    const dryRun = hasFlag('dry-run') || hasFlag('preview');
+    const keepLegacy = hasFlag('keep-legacy');
+    const preview = previewConfigLayoutMigration(homeCtx.homeDir);
+
+    if (!preview.needed) {
+      console.log(`[Config] 当前目录 (${preview.homeDir}) 已使用统一 config/ 布局或尚无旧版配置，无需迁移。`);
+      return;
+    }
+
+    console.log(`待迁移旧文件: ${preview.legacyFiles.join(', ')}`);
+    console.log(`目标配置目录: ${preview.configDir}`);
+    if (preview.plan.length > 0) {
+      console.log('\n迁移拆分计划:');
+      for (const item of preview.plan) {
+        console.log(`  • ${item.from} -> ${item.to} [${item.action}]：${item.detail}`);
+      }
+    }
+    for (const w of preview.warnings) console.log(`  [提示] ${w}`);
+    for (const e of preview.errors) console.error(`  [错误] ${e}`);
+
+    if (!preview.canMigrate) {
+      process.exitCode = 1;
+      return;
+    }
+
+    if (dryRun) {
+      console.log('\n[Dry-Run] 仅预览，未改动任何磁盘文件。去掉 --dry-run 即可执行迁移。');
+      return;
+    }
+
+    const res = migrateConfigLayout(homeCtx.homeDir, { removeLegacy: !keepLegacy });
+    if (!res.ok) {
+      console.error(`[ERROR] ${res.error}`);
+      process.exitCode = 1;
+      return;
+    }
+    console.log(`\n[OK] 已安全迁移到 ${res.configDir}`);
+    if (res.backupId) console.log(`     自动备份编号: ${res.backupId}（可随时通过 rollbackBackup 恢复）`);
+    if (res.createdFiles?.length) console.log(`     写入文件: ${res.createdFiles.join(', ')}`);
+    if (res.removedLegacyFiles?.length) console.log(`     清理旧文件: ${res.removedLegacyFiles.join(', ')}`);
+    return;
+  }
+
+  console.error(`未知 config 子命令: ${action}（支持: status | migrate [--dry-run] [--keep-legacy]）`);
+  process.exitCode = 2;
+}
+
 async function main() {
-  const [cmd, arg] = process.argv.slice(2);
+  const cliArgs = homeCtx.remainingArgs;
+  const [cmd, arg] = cliArgs;
   switch (cmd) {
     case 'list':
     case 'ls':
@@ -635,6 +786,9 @@ async function main() {
     case 'status':
       await cmdStatus();
       break;
+    case 'config':
+      await cmdConfig(arg, cliArgs.slice(2));
+      break;
     case 'install':
       cmdInstall(arg);
       break;
@@ -642,25 +796,27 @@ async function main() {
       await cmdLogin(arg);
       break;
     case 'lock':
-      await cmdLock(arg, process.argv.slice(4));
+      await cmdLock(arg, cliArgs.slice(2));
       break;
     case 'task':
-      await cmdTask(arg, process.argv.slice(4));
+      await cmdTask(arg, cliArgs.slice(2));
       break;
     case 'req':
-      await cmdReq(arg, process.argv.slice(4));
+      await cmdReq(arg, cliArgs.slice(2));
       break;
     case 'wt':
-      await cmdWt(arg, process.argv.slice(4));
+      await cmdWt(arg, cliArgs.slice(2));
       break;
     case 'gc':
-      await cmdWt('gc', process.argv.slice(3));
+      await cmdWt('gc', cliArgs.slice(1));
       break;
     default:
       console.log('ChatDevAgent 核心管理 CLI');
-      console.log('用法:');
+      console.log('用法（支持全局参数 --home <数据目录> 或环境变量 CHATDEV_HOME）:');
       console.log('  node core/cli.js list              查看全部三层插件状态');
       console.log('  node core/cli.js status            查看运行中核心服务状态');
+      console.log('  node core/cli.js config status     查看配置文件路径与目录布局状态');
+      console.log('  node core/cli.js config migrate [--dry-run] [--keep-legacy]  将旧版根目录配置迁移到 config/');
       console.log('  node core/cli.js install <channel> 安装通道插件独立依赖');
       console.log('  node core/cli.js login <channel>   执行通道插件登录向导（如 wechat）');
       console.log('  node core/cli.js lock acquire|renew|release|list ...    仓库锁（短轮询无超时）');

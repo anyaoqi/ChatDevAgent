@@ -194,7 +194,22 @@ function createWorktreeGc({ config, taskRegistry, lockManager, listRegisteredRep
 
       if (toRemove.length || needPrune) {
         const lockRes = await lockManager.withLock(`git:${repo.name}`, 'worktree-gc', async () => {
+          // 加锁后再二次核对实时运行中任务，防止 scan 与获锁期间被 open() 复用/新建的工作区遭误删（TOCTOU）
+          const liveRunningPaths = new Set();
+          if (taskRegistry && typeof taskRegistry.list === 'function') {
+            for (const rt of taskRegistry.list({ status: 'running' })) {
+              for (const info of Object.values(rt.worktrees || {})) {
+                const p = typeof info === 'string' ? info : info?.path;
+                if (p) liveRunningPaths.add(path.resolve(p).toLowerCase());
+              }
+            }
+          }
+
           for (const item of toRemove) {
+            if (liveRunningPaths.has(item.path.toLowerCase())) {
+              summary.kept.push({ repo: item.repo, path: item.path, branch: item.branch, reason: 'active_running_task_rechecked' });
+              continue;
+            }
             try {
               if (item.action === 'unlock_and_prune' || item.action === 'unlock_and_remove') {
                 await execGit(['worktree', 'unlock', item.path], repo.path, 15000);

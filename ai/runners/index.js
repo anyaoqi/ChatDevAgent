@@ -73,9 +73,28 @@ function createBackendRunner(config) {
     }
   }
 
+  async function stopAll() {
+    const seen = new Set();
+    for (const adapter of registry.values()) {
+      if (!adapter || adapter.placeholder || seen.has(adapter)) continue;
+      seen.add(adapter);
+      const stopFn = typeof adapter.stopAll === 'function'
+        ? () => adapter.stopAll()
+        : (typeof adapter.stop === 'function' ? () => adapter.stop() : null);
+      if (stopFn) {
+        try {
+          await stopFn();
+        } catch (e) {
+          console.log(`[后端停止异常] ${adapter.id}: ${e.message}`);
+        }
+      }
+    }
+  }
+
   return {
     runAgent,
     resumeBackground,
+    stopAll,
     describeActive,
     getAdapter: (id) => registry.get(id) || null,
     listIds: () => [...new Set([...registry.values()].filter((v) => !v.placeholder).map((v) => v.id))],

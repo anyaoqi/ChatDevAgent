@@ -42,7 +42,7 @@ function createPromptBuilder(config, groupManager) {
       }
       if (ctx.note) lines.push(`[群备注] ${ctx.note}`);
     } else if (chatId) {
-      console.log(`[群映射] 未配置的会话 ${channel}:${chatId}，可在 core/groups.json 的 groups 中绑定对应项目`);
+      console.log(`[群映射] 未配置的会话 ${channel}:${chatId}，可在 config/groups.json 的 groups 中绑定对应项目`);
     }
 
     const validCurrentImgs = Array.isArray(images) ? images.filter((i) => i && i.localPath) : [];

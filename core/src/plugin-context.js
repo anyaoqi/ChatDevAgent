@@ -8,6 +8,7 @@ function createRuntimeHost() {
   const hooks = {
     beforeInbound: [],
     beforePrompt: [],
+    beforeReply: [],
     afterReply: [],
   };
   const commands = [];
@@ -62,7 +63,7 @@ function createRuntimeHost() {
         return off;
       },
 
-      // 托管生命周期钩子：beforeInbound / beforePrompt / afterReply
+      // 托管生命周期钩子：beforeInbound / beforePrompt / beforeReply / afterReply
       on(hookName, handler) {
         const off = addHook(hookName, { pluginId: id, handler });
         track(off);
@@ -141,6 +142,19 @@ function createRuntimeHost() {
     return current;
   }
 
+  async function runBeforeReply(replyText, ctx) {
+    let current = replyText;
+    for (const { pluginId, handler } of [...hooks.beforeReply]) {
+      try {
+        const res = await handler(current, ctx);
+        if (typeof res === 'string') current = res;
+      } catch (e) {
+        console.error(`[Hook:beforeReply] 插件 "${pluginId}" 异常:`, e.message);
+      }
+    }
+    return current;
+  }
+
   async function runAfterReply(result) {
     for (const { pluginId, handler } of [...hooks.afterReply]) {
       try {
@@ -185,6 +199,7 @@ function createRuntimeHost() {
     createScope,
     runBeforeInbound,
     runBeforePrompt,
+    runBeforeReply,
     runAfterReply,
     runCustomCommand,
     disposePlugin,
@@ -193,6 +208,7 @@ function createRuntimeHost() {
     getHookStats: () => ({
       beforeInbound: hooks.beforeInbound.length,
       beforePrompt: hooks.beforePrompt.length,
+      beforeReply: hooks.beforeReply.length,
       afterReply: hooks.afterReply.length,
       commands: commands.length,
     }),

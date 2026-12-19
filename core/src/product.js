@@ -1,5 +1,6 @@
 const fs = require('node:fs');
 const path = require('node:path');
+const { safeAtomicWriteFile } = require('./utils');
 
 // 产品需求池（Requirement Pool）持久化存储。
 // 产品 Agent 负责在需求不明确时先沉淀在这里（draft / clarifying），
@@ -71,16 +72,7 @@ function createProductStore(config = {}) {
   }
 
   function saveState(state) {
-    fs.mkdirSync(path.dirname(file), { recursive: true });
-    const tmp = `${file}.tmp-${process.pid}-${Date.now()}`;
-    fs.writeFileSync(tmp, JSON.stringify(state, null, 2) + '\n', 'utf8');
-    try {
-      fs.renameSync(tmp, file);
-    } catch {
-      // Windows 上目标文件被其他进程短暂占用时降级为直接覆盖写
-      fs.writeFileSync(file, JSON.stringify(state, null, 2) + '\n', 'utf8');
-      try { fs.unlinkSync(tmp); } catch { /* 忽略 */ }
-    }
+    safeAtomicWriteFile(file, JSON.stringify(state, null, 2) + '\n');
   }
 
   function nextId(state) {
@@ -129,7 +121,10 @@ function createProductStore(config = {}) {
     const title = cleanText(input.title, 200);
     const keyword = cleanText(input.keyword || input.description, 300);
     const project = cleanText(input.project, 80).toLowerCase();
-    const limit = Math.max(1, Number(opts.limit) || 5);
+    const rawLimit = Number(opts.limit ?? input.limit);
+    const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.max(1, rawLimit) : 5;
+    const rawThreshold = Number(opts.threshold ?? input.threshold);
+    const threshold = Number.isFinite(rawThreshold) ? Math.max(0, Math.min(1, rawThreshold)) : 0.35;
     const out = [];
     for (const it of state.items) {
       if (!it || it.status === 'closed') continue;
@@ -138,7 +133,7 @@ function createProductStore(config = {}) {
       const keyScore = keyword ? similarity(keyword, `${it.title} ${it.description || ''}`) : 0;
       const score = Math.max(titleScore, keyScore * 0.85);
       const keywordHit = keyword && (`${it.title} ${it.description || ''}`.toLowerCase().includes(keyword.toLowerCase()));
-      if (score >= 0.35 || keywordHit) {
+      if (score >= threshold || keywordHit) {
         out.push({ item: it, score: Number(score.toFixed(2)), reason: keywordHit ? 'keyword' : 'similar-title' });
       }
     }

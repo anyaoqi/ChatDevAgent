@@ -1,6 +1,6 @@
 const fs = require('node:fs');
 const path = require('node:path');
-const { makeChatKey, migrateLegacyDataFile } = require('./utils');
+const { makeChatKey, migrateLegacyDataFile, safeAtomicWriteFile } = require('./utils');
 
 function createStorage(config) {
   const dataDir = config.dataDir || config.logDir;
@@ -91,7 +91,7 @@ function createStorage(config) {
 
   function saveSessions() {
     try {
-      fs.writeFileSync(config.sessionFile, JSON.stringify(sessions, null, 2), 'utf8');
+      safeAtomicWriteFile(config.sessionFile, JSON.stringify(sessions, null, 2));
     } catch (e) {
       console.error('[ERROR] 写会话映射失败', config.sessionFile, e.message);
     }
@@ -158,7 +158,118 @@ function createStorage(config) {
     if (sessions[key]) {
       delete sessions[key];
       saveSessions();
+      return true;
     }
+    return false;
+  }
+
+  // 按群或按连接批量清空会话（供桌面端「重置本群会话」与「安全换绑不继承旧会话」调用）
+  function resetSessions({ channel = '', chatId = '', agentId = '' } = {}) {
+    const ch = String(channel || '').trim();
+    const cid = String(chatId || '').trim();
+    const aid = String(agentId || '').trim();
+    const removedKeys = [];
+
+    for (const key of Object.keys(sessions)) {
+      let keyCh = 'weaver-oa';
+      let rest = key;
+      const colonIdx = key.indexOf(':');
+      if (colonIdx > 0) {
+        keyCh = key.slice(0, colonIdx);
+        rest = key.slice(colonIdx + 1);
+      }
+
+      if (ch && keyCh !== ch) continue;
+
+      if (aid) {
+        const suffix = `@${aid}`;
+        if (!rest.endsWith(suffix)) continue;
+        const keyChat = rest.slice(0, -suffix.length);
+        if (cid && keyChat !== cid) continue;
+      } else if (cid) {
+        // 兼容自身包含 `@` 的群 ID（如微信群 `xxx@chatroom` 或 `xxx@chatroom@agentId`）
+        if (rest !== cid && !rest.startsWith(`${cid}@`)) continue;
+      }
+
+      delete sessions[key];
+      removedKeys.push(key);
+    }
+
+    if (removedKeys.length) {
+      saveSessions();
+    }
+    return { removedCount: removedKeys.length, removedKeys };
+  }
+
+  // ---------- 群成员记忆（供桌面端群聊配置一键点选 UID，无需手动查 ID） ----------
+  const membersFile = path.join(dataDir, 'group-members.json');
+  let groupMembers = {};
+  try {
+    const parsed = JSON.parse(fs.readFileSync(membersFile, 'utf8'));
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) groupMembers = parsed;
+  } catch { groupMembers = {}; }
+
+  let membersDirty = false;
+  let membersSaveTimer = null;
+  function flushMembers() {
+    if (membersSaveTimer) {
+      clearTimeout(membersSaveTimer);
+      membersSaveTimer = null;
+    }
+    if (!membersDirty) return;
+    membersDirty = false;
+    try {
+      if (!fs.existsSync(path.dirname(membersFile))) return;
+      safeAtomicWriteFile(membersFile, JSON.stringify(groupMembers, null, 2));
+    } catch (e) {
+      console.error('[ERROR] 写群成员缓存失败', membersFile, e.message);
+    }
+  }
+  function saveMembersSoon() {
+    membersDirty = true;
+    if (membersSaveTimer) return;
+    membersSaveTimer = setTimeout(flushMembers, 400);
+    if (typeof membersSaveTimer.unref === 'function') membersSaveTimer.unref();
+  }
+
+  function rememberMember(channel, chatId, uid, name = '') {
+    const cid = String(chatId || '').trim();
+    const cleanUid = String(uid || '').trim();
+    if (!cid || !cleanUid || cleanUid === '*') return;
+    const key = makeChatKey(channel, cid);
+    const cleanName = String(name || '').trim();
+    const bucket = groupMembers[key] && typeof groupMembers[key] === 'object' ? groupMembers[key] : {};
+    const prev = bucket[cleanUid];
+    const now = Date.now();
+    // 已有记录且姓名未补全且 10 分钟内已记录过，跳过重复写盘
+    if (prev && (!cleanName || prev.name === cleanName) && now - Number(prev.lastSeenAt || 0) < 600000) {
+      return;
+    }
+    bucket[cleanUid] = {
+      uid: cleanUid,
+      name: cleanName || prev?.name || '',
+      lastSeenAt: now,
+    };
+    const entries = Object.values(bucket);
+    if (entries.length > 200) {
+      entries.sort((a, b) => Number(b.lastSeenAt || 0) - Number(a.lastSeenAt || 0));
+      const trimmed = {};
+      for (const item of entries.slice(0, 200)) trimmed[item.uid] = item;
+      groupMembers[key] = trimmed;
+    } else {
+      groupMembers[key] = bucket;
+    }
+    saveMembersSoon();
+  }
+
+  function listGroupMembers(channel, chatId) {
+    const key = makeChatKey(channel, chatId);
+    const bucket = groupMembers[key];
+    if (!bucket || typeof bucket !== 'object') return [];
+    return Object.values(bucket)
+      .filter((m) => m && m.uid)
+      .sort((a, b) => Number(b.lastSeenAt || 0) - Number(a.lastSeenAt || 0))
+      .map((m) => ({ uid: String(m.uid), name: String(m.name || ''), lastSeenAt: Number(m.lastSeenAt || 0) }));
   }
 
   // ---------- 群聊历史环形缓冲 ----------
@@ -168,17 +279,32 @@ function createStorage(config) {
     if (parsed && typeof parsed === 'object') groupHistory = parsed;
   } catch { groupHistory = {}; }
 
+  let historyDirty = false;
   let historySaveTimer = null;
-  function saveHistorySoon() {
-    if (historySaveTimer) return;
-    historySaveTimer = setTimeout(() => {
+  function flushHistory() {
+    if (historySaveTimer) {
+      clearTimeout(historySaveTimer);
       historySaveTimer = null;
-      try {
-        fs.writeFileSync(config.historyFile, JSON.stringify(groupHistory, null, 2), 'utf8');
-      } catch (e) {
-        console.error('[ERROR] 写群聊历史失败', config.historyFile, e.message);
-      }
-    }, 200);
+    }
+    if (!historyDirty) return;
+    historyDirty = false;
+    try {
+      if (!fs.existsSync(path.dirname(config.historyFile))) return;
+      safeAtomicWriteFile(config.historyFile, JSON.stringify(groupHistory, null, 2));
+    } catch (e) {
+      console.error('[ERROR] 写群聊历史失败', config.historyFile, e.message);
+    }
+  }
+  function saveHistorySoon() {
+    historyDirty = true;
+    if (historySaveTimer) return;
+    historySaveTimer = setTimeout(flushHistory, 200);
+    if (typeof historySaveTimer.unref === 'function') historySaveTimer.unref();
+  }
+
+  function flush() {
+    flushMembers();
+    flushHistory();
   }
 
   function rememberMessage(channel, chatId, who, text, images = [], files = []) {
@@ -254,13 +380,21 @@ function createStorage(config) {
 
   // ---------- 去重 ----------
   const seen = new Map();
-  function duplicateGap(channel, chatId, senderId, seed) {
-    const key = `${channel || ''}|${chatId}|${senderId}|${seed}`;
+  function duplicateGap(channel, chatId, senderId, seed, agentScope = '') {
+    const scope = String(agentScope || '').trim();
+    const key = scope
+      ? `${channel || ''}|${scope}|${chatId}|${senderId}|${seed}`
+      : `${channel || ''}|${chatId}|${senderId}|${seed}`;
     const now = Date.now();
     for (const [k, t] of seen) {
       if (now - t > config.dedupeWindowMs) seen.delete(k);
     }
+    if (seen.size >= 5000) {
+      const oldest = seen.keys().next().value;
+      if (oldest !== undefined) seen.delete(oldest);
+    }
     const last = seen.get(key);
+    if (last !== undefined) seen.delete(key);
     seen.set(key, now);
     return last === undefined ? null : now - last;
   }
@@ -272,13 +406,17 @@ function createStorage(config) {
     currentSession,
     rememberSession,
     forgetSession,
+    resetSessions,
     claimedSessionIds,
     reserveSession,
     releaseSession,
     rememberMessage,
+    rememberMember,
+    listGroupMembers,
     readHistory,
     historyTrigger,
     duplicateGap,
+    flush,
     getRawHistory(channel, chatId) {
       const key = makeChatKey(channel, chatId);
       return Array.isArray(groupHistory[key]) ? groupHistory[key] : [];

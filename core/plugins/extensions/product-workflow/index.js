@@ -8,6 +8,34 @@ function isEnabledForAgent(agent) {
   return Boolean(agent && Array.isArray(agent.extensions) && agent.extensions.includes('product-workflow'));
 }
 
+function resolveMaxReplyChars(config) {
+  const raw = config?.productReplyMaxChars !== undefined
+    ? Number(config.productReplyMaxChars)
+    : Number(process.env.PRODUCT_REPLY_MAX_CHARS || 0);
+  if (!Number.isFinite(raw) || raw <= 0) return 0;
+  return Math.floor(raw);
+}
+
+function truncateReplyText(text, maxChars) {
+  const s = String(text || '').trim();
+  const limit = Number(maxChars || 0);
+  if (!s || !Number.isFinite(limit) || limit <= 0 || s.length <= limit) return s;
+  const minPos = Math.floor(limit * 0.65);
+  const head = s.slice(0, limit);
+  let cutPos = -1;
+  for (let i = head.length - 1; i >= minPos; i--) {
+    if ('。！？.!?\n'.includes(head[i])) {
+      cutPos = head[i] === '\n' ? i : i + 1;
+      break;
+    }
+  }
+  if (cutPos > 0) {
+    return head.slice(0, cutPos).trimEnd();
+  }
+  if (limit <= 1) return s.slice(0, limit);
+  return `${s.slice(0, limit - 1).trimEnd()}…`;
+}
+
 function register(ctx) {
   const config = ctx.services?.config;
   const storage = createProductStore(config || {});
@@ -45,15 +73,28 @@ function register(ctx) {
 
   ctx.on('beforePrompt', async (promptText, meta = {}) => {
     if (!isEnabledForAgent(meta.agent)) return promptText;
-    // 静态工作流规则已沉淀在产品助手 job / product-workflow Skill 中，此处仅注入动态的未关闭需求池
+    // 静态工作流规则已沉淀在产品助手 job / product-workflow Skill 中，此处仅注入动态的未关闭需求池及群回复字数上限
+    const sections = [promptText];
     const items = storage.list({ open: true, limit: 8 });
-    if (!items.length) return promptText;
-    const poolLines = items.map((it) => {
-      const ext = it.externalCode || it.externalId ? ` -> ${it.externalSystem || 'adev'} ${it.externalCode || it.externalId}` : '';
-      return `- ${it.id} [${it.status}] ${it.title}${it.project ? `（${it.project}）` : ''} r${it.revision || 1}${ext}`;
-    });
+    if (items.length) {
+      const poolLines = items.map((it) => {
+        const ext = it.externalCode || it.externalId ? ` -> ${it.externalSystem || 'adev'} ${it.externalCode || it.externalId}` : '';
+        return `- ${it.id} [${it.status}] ${it.title}${it.project ? `（${it.project}）` : ''} r${it.revision || 1}${ext}`;
+      });
+      sections.push(`[当前需求池]\n${poolLines.join('\n')}`);
+    }
+    const maxChars = resolveMaxReplyChars(config);
+    if (maxChars > 0) {
+      sections.push(`[群回复字数上限] 对外群回复正文控制在 ${maxChars} 字以内（不影响后台分析）。`);
+    }
+    return sections.join('\n\n');
+  });
 
-    return `${promptText}\n\n[当前需求池]\n${poolLines.join('\n')}`;
+  ctx.on('beforeReply', async (replyText, meta = {}) => {
+    if (!isEnabledForAgent(meta.agent)) return replyText;
+    const maxChars = resolveMaxReplyChars(config);
+    if (maxChars <= 0) return replyText;
+    return truncateReplyText(replyText, maxChars);
   });
 }
 
@@ -61,5 +102,5 @@ module.exports = {
   id: 'product-workflow',
   name: '产品助手工作流（需求池 + 敏捷通用任务派发）',
   register,
-  _internal: { isEnabledForAgent },
+  _internal: { isEnabledForAgent, resolveMaxReplyChars, truncateReplyText },
 };

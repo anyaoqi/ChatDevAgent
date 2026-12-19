@@ -1,26 +1,45 @@
 ﻿# 泛微 OA 消息中心 sendMsg 联调脚本（已验证可用）
-# 用法: .\weaver-mc-sendmsg.ps1 [-Text "内容"] [-Title "标题"] [-ReceiverId 123] [-ReceiverTenant t8sjbjsg8a]
+# 用法: .\weaver-mc-sendmsg.ps1 [-Text "内容"] [-Title "标题"] [-ReceiverId <UID>] [-ReceiverTenant <TENANT>]
 
 param(
-  [string]$AuthBase   = 'http://192.168.2.241:20600',   # OAuth2 在 20600
-  [string]$ApiBase    = 'http://192.168.2.241:10600',   # 业务接口在 10600
-  [string]$CorpId     = '52966bce2614a345c925fd1c1885709b',
-  [string]$AppKey     = 'f29549787b423433265f5c63ced9ed80',
-  [string]$AppSecret  = '9d13186ab707c000181fa9d754b98c1e',
-  [string]$SenderId   = '1268626841441894415',
-  [string]$SenderName = 'sysadmin',
-  [string]$SenderTenant = 't8sjbjsg8a',
-  [string]$ReceiverId = '1268626841441894415',
-  [string]$ReceiverTenant = 't8sjbjsg8a',
-  [int]$EventId       = 8,
-  [int]$ModuleId      = 111,
-  [string]$Title      = '接口联调测试',
-  [string]$Text       = '测试消息，请忽略'
+  [string]$AuthBase       = $env:OA_AUTH_BASE,     # OAuth2 在 20600
+  [string]$ApiBase        = $env:OA_API_BASE,      # 业务接口在 10600
+  [string]$CorpId         = $env:OA_CORPID,
+  [string]$AppKey         = $env:OA_APP_KEY,
+  [string]$AppSecret      = $env:OA_APP_SECRET,
+  [string]$SenderId       = $env:OA_SENDER_ID,
+  [string]$SenderName     = $(if ($env:OA_SENDER_NAME) { $env:OA_SENDER_NAME } else { 'sysadmin' }),
+  [string]$SenderTenant   = $env:OA_SENDER_TENANT,
+  [string]$ReceiverId     = $env:OA_RECEIVER_ID,
+  [string]$ReceiverTenant = $env:OA_RECEIVER_TENANT,
+  [int]$EventId           = 8,
+  [int]$ModuleId          = 111,
+  [string]$Title          = '接口联调测试',
+  [string]$Text           = '测试消息，请忽略'
 )
 
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 $OutputEncoding = [System.Text.Encoding]::UTF8
+
+if ([string]::IsNullOrWhiteSpace($ReceiverId)) { $ReceiverId = $SenderId }
+if ([string]::IsNullOrWhiteSpace($ReceiverTenant)) { $ReceiverTenant = $SenderTenant }
+
+foreach ($req in @(
+  @{ Arg = '-AuthBase'; Env = 'OA_AUTH_BASE'; Val = $AuthBase },
+  @{ Arg = '-ApiBase'; Env = 'OA_API_BASE'; Val = $ApiBase },
+  @{ Arg = '-CorpId'; Env = 'OA_CORPID'; Val = $CorpId },
+  @{ Arg = '-AppKey'; Env = 'OA_APP_KEY'; Val = $AppKey },
+  @{ Arg = '-AppSecret'; Env = 'OA_APP_SECRET'; Val = $AppSecret },
+  @{ Arg = '-SenderId'; Env = 'OA_SENDER_ID'; Val = $SenderId },
+  @{ Arg = '-SenderTenant'; Env = 'OA_SENDER_TENANT'; Val = $SenderTenant },
+  @{ Arg = '-ReceiverId'; Env = 'OA_RECEIVER_ID'; Val = $ReceiverId },
+  @{ Arg = '-ReceiverTenant'; Env = 'OA_RECEIVER_TENANT'; Val = $ReceiverTenant }
+)) {
+  if ([string]::IsNullOrWhiteSpace($req.Val)) {
+    throw "缺少参数 $($req.Arg)（或环境变量 $($req.Env)）"
+  }
+}
 
 function Invoke-Form($url, $body) {
   $parts = @()

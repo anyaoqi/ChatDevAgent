@@ -1,8 +1,12 @@
 const fs = require('node:fs');
 const path = require('node:path');
-const { sanitizeFileName } = require('../../core/src/utils');
+const { sanitizeFileName, safeAtomicWriteFile } = require('../../core/src/utils');
+const { fetchWithTimeout, createKeyedSendQueue } = require('../shared');
 
-function parseFeishuEvent(data) {
+function parseFeishuEvent(data, botOpenIdOrOpts = '') {
+  const cleanBotOpenId = typeof botOpenIdOrOpts === 'string'
+    ? botOpenIdOrOpts.trim()
+    : String(botOpenIdOrOpts?.botOpenId || '').trim();
   const message = data?.message || {};
   const sender = data?.sender || {};
   const chatId = String(message.chat_id || '').trim();
@@ -13,6 +17,13 @@ function parseFeishuEvent(data) {
   const senderId = String(sender?.sender_id?.open_id || sender?.sender_id?.user_id || '').trim();
   const senderType = String(sender?.sender_type || '');
   const mentions = Array.isArray(message.mentions) ? message.mentions : [];
+
+  const isBotMention = (m) => {
+    if (!m || m.key === '@_all') return false;
+    if (!cleanBotOpenId) return true;
+    const mentionOpenId = String(m?.id?.open_id || m?.open_id || '').trim();
+    return Boolean(mentionOpenId) && mentionOpenId === cleanBotOpenId;
+  };
 
   let contentObj = {};
   try {
@@ -26,12 +37,18 @@ function parseFeishuEvent(data) {
   const stripMentions = (s) => {
     let out = String(s || '');
     for (const m of mentions) {
-      if (m && m.key) {
-        const escaped = String(m.key).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      if (!m || !m.key) continue;
+      const escaped = String(m.key).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      if (isBotMention(m)) {
         out = out.replace(new RegExp(`${escaped}\\s*`, 'g'), '');
+      } else if (m.name) {
+        out = out.replace(new RegExp(escaped, 'g'), `@${m.name}`);
       }
     }
-    return out.replace(/@_user_\d+\s*/g, '').trim();
+    if (!cleanBotOpenId) {
+      out = out.replace(/@_user_\d+\s*/g, '');
+    }
+    return out.trim();
   };
 
   if (msgType === 'text') {
@@ -63,8 +80,8 @@ function parseFeishuEvent(data) {
     text = stripMentions(textParts.join('\n'));
   }
 
-  // 群聊里只要 mentions 非空（或私聊）视为触发
-  const mentioned = chatType === 'private' ? true : mentions.length > 0;
+  // 群聊里仅当明确 @ 当前机器人（获知 open_id 时精确校验）或私聊才触发
+  const mentioned = chatType === 'private' ? true : mentions.some(isBotMention);
 
   return {
     chatId,
@@ -91,7 +108,54 @@ function createFeishuChannel(coreConfig) {
   const knownChats = new Set();
   let client = null;
   let wsClient = null;
-  let sendChain = Promise.resolve();
+  let agentManagerRef = null;
+  let botOpenId = '';
+  const sendQueue = createKeyedSendQueue();
+  let connState = 'disconnected';
+  let eventSubscriptionSeen = false;
+  let lastInboundAt = null;
+  let lastError = '';
+  const sourceInstance = `feishu:${appId}`;
+
+  async function resolveBotOpenId() {
+    if (botOpenId) return botOpenId;
+    try {
+      if (client && typeof client.request === 'function') {
+        const info = await client.request({ method: 'GET', url: '/open-apis/bot/v3/info' });
+        const oid = String(info?.bot?.open_id || info?.data?.bot?.open_id || '').trim();
+        if (oid) {
+          botOpenId = oid;
+          return oid;
+        }
+      }
+      const tkRes = await fetchWithTimeout('https://open.feishu.cn/open-apis/auth/v3/tenant_access_token/internal', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ app_id: appId, app_secret: appSecret }),
+      }, 10000);
+      const tkData = await tkRes.json();
+      if (!tkData?.tenant_access_token) return '';
+      const infoRes = await fetchWithTimeout('https://open.feishu.cn/open-apis/bot/v3/info', {
+        method: 'GET',
+        headers: { Authorization: `Bearer ${tkData.tenant_access_token}` },
+      }, 10000);
+      const infoData = await infoRes.json();
+      const oid = String(infoData?.bot?.open_id || infoData?.data?.bot?.open_id || '').trim();
+      if (oid) botOpenId = oid;
+      return botOpenId;
+    } catch (e) {
+      console.warn('[feishu] 获取机器人 open_id 失败，将回退通用 mentions 判定:', e.message);
+      return '';
+    }
+  }
+
+  function resolveBoundAgentId() {
+    if (!agentManagerRef) return '';
+    const all = agentManagerRef.load().filter((a) => Boolean(a.channels?.feishu));
+    const exact = all.find((a) => a.channels.feishu.uid && String(a.channels.feishu.uid) === String(appId));
+    if (exact) return exact.id;
+    return all.length === 1 ? all[0].id : '';
+  }
 
   async function downloadResource(item, destDir, isImage) {
     if (!client) return { ok: false, fileId: item.fileId, name: item.name, error: '飞书客户端未初始化' };
@@ -105,6 +169,9 @@ function createFeishuChannel(coreConfig) {
     const targetPath = isImage
       ? path.join(destDir, `fs_${safeKey}.png`)
       : path.join(destDir, `fs_${safeKey}_${sanitizeFileName(item.name, item.ext)}`);
+    const limitBytes = isImage
+      ? (coreConfig.maxDownloadImageBytes || 20 * 1024 * 1024)
+      : (coreConfig.maxDownloadFileBytes > 0 ? coreConfig.maxDownloadFileBytes : 30 * 1024 * 1024);
 
     if (fs.existsSync(targetPath) && fs.statSync(targetPath).size > 0) {
       return { ok: true, fileId: fileKey, name: item.name, localPath: targetPath, bytes: fs.statSync(targetPath).size, cached: true };
@@ -115,10 +182,46 @@ function createFeishuChannel(coreConfig) {
         path: { message_id: messageId, file_key: fileKey },
         params: { type: isImage ? 'image' : 'file' },
       });
-      if (resp && typeof resp.writeFile === 'function') {
-        await resp.writeFile(targetPath);
+      if (resp && typeof resp.getReadableStream === 'function') {
+        const stream = resp.getReadableStream();
+        const chunks = [];
+        let total = 0;
+        for await (const chunk of stream) {
+          const bufChunk = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+          total += bufChunk.length;
+          if (limitBytes > 0 && total > limitBytes) {
+            if (typeof stream.destroy === 'function') stream.destroy();
+            return { ok: false, fileId: fileKey, name: item.name, error: `${isImage ? '图片' : '文件'}超过大小上限` };
+          }
+          chunks.push(bufChunk);
+        }
+        const merged = Buffer.concat(chunks, total);
+        if (!merged.length) return { ok: false, fileId: fileKey, name: item.name, error: '返回空文件流' };
+        safeAtomicWriteFile(targetPath, merged);
+      } else if (resp && typeof resp.writeFile === 'function') {
+        const tmpPath = `${targetPath}.tmp.${process.pid}.${Date.now()}`;
+        try {
+          await resp.writeFile(tmpPath);
+          const tmpStat = fs.statSync(tmpPath);
+          if (!tmpStat.size) {
+            try { fs.unlinkSync(tmpPath); } catch { /* 忽略 */ }
+            return { ok: false, fileId: fileKey, name: item.name, error: '返回空文件流' };
+          }
+          if (limitBytes > 0 && tmpStat.size > limitBytes) {
+            try { fs.unlinkSync(tmpPath); } catch { /* 忽略 */ }
+            return { ok: false, fileId: fileKey, name: item.name, error: `${isImage ? '图片' : '文件'}超过大小上限` };
+          }
+          fs.renameSync(tmpPath, targetPath);
+        } catch (err) {
+          try { if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath); } catch { /* 忽略 */ }
+          throw err;
+        }
       } else if (Buffer.isBuffer(resp)) {
-        fs.writeFileSync(targetPath, resp);
+        if (!resp.length) return { ok: false, fileId: fileKey, name: item.name, error: '返回空文件流' };
+        if (limitBytes > 0 && resp.length > limitBytes) {
+          return { ok: false, fileId: fileKey, name: item.name, error: `${isImage ? '图片' : '文件'}超过大小上限` };
+        }
+        safeAtomicWriteFile(targetPath, resp);
       } else {
         return { ok: false, fileId: fileKey, name: item.name, error: '未知的飞书资源返回流格式' };
       }
@@ -155,21 +258,45 @@ function createFeishuChannel(coreConfig) {
       return knownChats.has(String(chatId || '').trim());
     },
 
+    getStatus() {
+      return {
+        state: connState,
+        authenticated: connState === 'connected',
+        lastInboundAt,
+        lastError,
+        details: {
+          sourceInstance,
+          botOpenId,
+          eventSubscriptionSeen,
+          knownChatCount: knownChats.size,
+        },
+      };
+    },
+
     async start(ctx) {
+      agentManagerRef = ctx.services?.agentManager || null;
       let lark;
       try {
         lark = require('@larksuiteoapi/node-sdk');
       } catch {
-        throw new Error('[feishu] 尚未安装独立依赖，请先运行: node weaver/cli.js install feishu');
+        connState = 'error';
+        lastError = '尚未安装 @larksuiteoapi/node-sdk 依赖';
+        throw new Error('[feishu] 尚未安装独立依赖，请先运行: node core/cli.js install feishu');
       }
 
+      connState = 'connecting';
       client = new lark.Client({ appId, appSecret, appType: lark.AppType.SelfBuild });
+      await resolveBotOpenId();
       const eventDispatcher = new lark.EventDispatcher({}).register({
         'im.message.receive_v1': async (data) => {
           try {
-            const parsed = parseFeishuEvent(data);
+            if (!botOpenId) await resolveBotOpenId();
+            const parsed = parseFeishuEvent(data, botOpenId);
             if (!parsed.chatId || parsed.senderType === 'app') return;
             knownChats.add(parsed.chatId);
+            eventSubscriptionSeen = true;
+            lastInboundAt = Date.now();
+            const boundAgentId = resolveBoundAgentId();
 
             await ctx.onMessage({
               channel: 'feishu',
@@ -180,13 +307,17 @@ function createFeishuChannel(coreConfig) {
               senderName: parsed.senderId,
               text: parsed.text,
               mentioned: parsed.mentioned,
+              agentId: boundAgentId,
+              botId: appId,
+              botName: '飞书机器人',
               images: parsed.images,
               files: parsed.files,
               replyMsgId: parsed.msgId,
               dedupeSeed: parsed.msgId || parsed.text,
-              meta: { parentId: parsed.parentId },
+              meta: { parentId: parsed.parentId, sourceInstance, agentId: boundAgentId },
             });
           } catch (e) {
+            lastError = e.message;
             console.error('[feishu] 处理消息事件异常:', e.message);
           }
         },
@@ -194,13 +325,22 @@ function createFeishuChannel(coreConfig) {
 
       wsClient = new lark.WSClient({ appId, appSecret, loggerLevel: lark.LoggerLevel.warn });
       ctx.addDisposable(() => {
+        connState = 'disconnected';
         if (wsClient && typeof wsClient.close === 'function') {
           try { wsClient.close(); } catch { /* 忽略 */ }
         }
         wsClient = null;
       });
 
-      await wsClient.start({ eventDispatcher });
+      try {
+        await wsClient.start({ eventDispatcher });
+        connState = 'connected';
+        lastError = '';
+      } catch (e) {
+        connState = 'error';
+        lastError = e.message || String(e);
+        throw e;
+      }
     },
 
     async sendMessage({ chatId, text, replyMsgId = '', markdown = true }) {
@@ -220,18 +360,22 @@ function createFeishuChannel(coreConfig) {
             path: { message_id: String(replyMsgId) },
             data: { msg_type: msgType, content },
           });
+          if (res && res.code !== undefined && Number(res.code) !== 0) {
+            throw new Error(`飞书回复消息失败 (code=${res.code}): ${res.msg || JSON.stringify(res)}`);
+          }
           return { data: res, usedGroupToken: true };
         }
         const res = await client.im.message.create({
           params: { receive_id_type: 'chat_id' },
           data: { receive_id: String(chatId), msg_type: msgType, content },
         });
+        if (res && res.code !== undefined && Number(res.code) !== 0) {
+          throw new Error(`飞书发送消息失败 (code=${res.code}): ${res.msg || JSON.stringify(res)}`);
+        }
         return { data: res, usedGroupToken: true };
       };
 
-      const run = sendChain.then(doSend);
-      sendChain = run.catch(() => {});
-      return run;
+      return sendQueue.enqueue(String(chatId || ''), doSend);
     },
 
     downloadImage: (img) => downloadResource(img, coreConfig.imageDir, true),

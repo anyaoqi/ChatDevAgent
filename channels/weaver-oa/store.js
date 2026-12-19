@@ -1,6 +1,6 @@
 const fs = require('node:fs');
 const path = require('node:path');
-const { migrateLegacyDataFile } = require('../../core/src/utils');
+const { migrateLegacyDataFile, safeAtomicWriteFile } = require('../../core/src/utils');
 
 // 泛微 OA 持久化状态管理：
 // 1. oa-runtime-meta.json：按 OA 环境隔离的自动学习元数据（robotUids / pushUserUid / pushTenantKey）
@@ -23,31 +23,75 @@ function createOaStore(coreConfig, oaEnv) {
 
   function getEnvMeta() {
     if (!runtimeMetaStore[envScopeKey] || typeof runtimeMetaStore[envScopeKey] !== 'object') {
-      runtimeMetaStore[envScopeKey] = { robotUids: {}, pushUserUid: '', pushTenantKey: '' };
+      runtimeMetaStore[envScopeKey] = { robotUids: {}, robotNames: {}, robotRoutes: {}, pushUserUid: '', pushTenantKey: '' };
     }
     const m = runtimeMetaStore[envScopeKey];
     if (!m.robotUids || typeof m.robotUids !== 'object') m.robotUids = {};
+    if (!m.robotNames || typeof m.robotNames !== 'object') m.robotNames = {};
+    if (!m.robotRoutes || typeof m.robotRoutes !== 'object') m.robotRoutes = {};
     return m;
   }
 
   function saveRuntimeMeta() {
     try {
-      fs.mkdirSync(path.dirname(runtimeMetaFile), { recursive: true });
-      fs.writeFileSync(runtimeMetaFile, JSON.stringify(runtimeMetaStore, null, 2), 'utf8');
+      safeAtomicWriteFile(runtimeMetaFile, JSON.stringify(runtimeMetaStore, null, 2));
     } catch (e) {
       console.error('[ERROR] 写 OA 运行时元数据缓存失败', runtimeMetaFile, e.message);
     }
   }
 
+  function learnRobotIdentity({ agentId = '', robotUid = '', robotName = '', routePath = '' } = {}) {
+    const key = String(agentId || '').trim() || 'default';
+    const cleanUid = /^\d+$/.test(String(robotUid || '').trim()) ? String(robotUid || '').trim() : '';
+    const cleanName = String(robotName || '').trim();
+    let cleanRoute = String(routePath || '').trim();
+    if (cleanRoute && !cleanRoute.startsWith('/')) cleanRoute = `/${cleanRoute}`;
+
+    const m = getEnvMeta();
+    let changed = false;
+
+    if (cleanUid && m.robotUids[key] !== cleanUid) {
+      m.robotUids[key] = cleanUid;
+      changed = true;
+      console.log(`[weaver-oa] 已自动识别机器人 UID (${key}): ${cleanUid}`);
+    }
+    if (cleanName && m.robotNames[key] !== cleanName) {
+      m.robotNames[key] = cleanName;
+      changed = true;
+      console.log(`[weaver-oa] 已自动识别机器人名称 (${key}): ${cleanName}`);
+    }
+    if (cleanRoute && m.robotRoutes[key] !== cleanRoute) {
+      m.robotRoutes[key] = cleanRoute;
+      changed = true;
+    }
+
+    if (changed) {
+      saveRuntimeMeta();
+    }
+
+    return {
+      changed,
+      agentId: key === 'default' ? '' : key,
+      uid: m.robotUids[key] || '',
+      name: m.robotNames[key] || '',
+      routePath: m.robotRoutes[key] || '',
+    };
+  }
+
   function learnRobotUid(uid, agentId = '') {
-    const clean = String(uid || '').trim();
-    if (!/^\d+$/.test(clean)) return;
+    return learnRobotIdentity({ agentId, robotUid: uid });
+  }
+
+  function getLearnedRobotName(agentId = '') {
     const key = String(agentId || '').trim() || 'default';
     const m = getEnvMeta();
-    if (m.robotUids[key] === clean) return;
-    m.robotUids[key] = clean;
-    saveRuntimeMeta();
-    console.log(`[weaver-oa] 已自动识别机器人 UID (${key}): ${clean}`);
+    return String(m.robotNames?.[key] || '').trim();
+  }
+
+  function getLearnedRobotRoute(agentId = '') {
+    const key = String(agentId || '').trim() || 'default';
+    const m = getEnvMeta();
+    return String(m.robotRoutes?.[key] || '').trim();
   }
 
   function learnPushUserUid(uid) {
@@ -119,8 +163,7 @@ function createOaStore(coreConfig, oaEnv) {
     if (!scid || !tok || groupTokens[key] === tok) return;
     groupTokens[key] = tok;
     try {
-      fs.mkdirSync(path.dirname(groupTokensFile), { recursive: true });
-      fs.writeFileSync(groupTokensFile, JSON.stringify(groupTokens, null, 2), 'utf8');
+      safeAtomicWriteFile(groupTokensFile, JSON.stringify(groupTokens, null, 2));
     } catch (e) {
       console.error('[ERROR] 写群 token 缓存失败', groupTokensFile, e.message);
     }
@@ -150,11 +193,14 @@ function createOaStore(coreConfig, oaEnv) {
   }
 
   return {
+    learnRobotIdentity,
     learnRobotUid,
     learnPushUserUid,
     learnTenantKey,
     getLearnedRobotUid,
     getLearnedRobotUidValues,
+    getLearnedRobotName,
+    getLearnedRobotRoute,
     getEffectivePushUserUid,
     getEffectiveTenantKey,
     rememberGroupToken,

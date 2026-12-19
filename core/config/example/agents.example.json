@@ -1,0 +1,61 @@
+{
+  "_comment": "多开发 Agent 注册表（复制为 core/config/agents.json 后生效，支持热重载）。每个开发 Agent 可对应泛微 OA 或其他平台一个独立机器人账号，可自由混用 OpenBot / Mira / Orca / OpenMausBot；敏感密钥字段也支持使用 \"${VAR_NAME}\" 引用 config/secrets.env。",
+  "agents": {
+    "dev-a": {
+      "name": "开发Agent A",
+      "maxConcurrent": 2,
+      "context": {
+        "repos": true,
+        "worktree": true
+      },
+      "overrides": {
+        "agentBackend": "openmausbot",
+        "agentBot": "dev_a"
+      },
+      "channels": {
+        "weaver-oa": {
+          "uid": "1796378010700005235",
+          "name": "开发Agent A",
+          "webhookPath": "/webhook/weaver-oa/dev-a",
+          "callbackSecret": "${OA_DEV_A_CALLBACK_SECRET}",
+          "webhookToken": "${OA_DEV_A_WEBHOOK_TOKEN}",
+          "signSecret": "${OA_DEV_A_SIGN_SECRET}"
+        }
+      }
+    },
+    "dev-b": {
+      "name": "开发Agent B",
+      "maxConcurrent": 2,
+      "context": {
+        "repos": true,
+        "worktree": true
+      },
+      "overrides": {
+        "agentBackend": "orca",
+        "orcaProvider": "claude"
+      },
+      "channels": {
+        "weaver-oa": {
+          "uid": "1796378010700005236",
+          "name": "开发Agent B",
+          "webhookPath": "/webhook/weaver-oa/dev-b",
+          "callbackSecret": "${OA_DEV_B_CALLBACK_SECRET}",
+          "webhookToken": "${OA_DEV_B_WEBHOOK_TOKEN}",
+          "signSecret": "${OA_DEV_B_SIGN_SECRET}"
+        }
+      }
+    },
+    "product": {
+      "name": "产品助手",
+      "reply": {
+        "requirePublicTag": true
+      },
+      "extensions": ["product-workflow"],
+      "overrides": {
+        "agentBackend": "mira",
+        "miraMode": "chat",
+        "miraAssistant": "product"
+      }
+    }
+  }
+}

@@ -1,7 +1,8 @@
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
-const { plainify, inferImageExt, sanitizeFileName } = require('../../core/src/utils');
+const { plainify, inferImageExt, sanitizeFileName, safeAtomicWriteFile } = require('../../core/src/utils');
+const { fetchWithTimeout, createKeyedSendQueue, readResponseBytesWithLimit } = require('../shared');
 const {
   getQuoteObj,
   parseQuoteExtra,
@@ -18,15 +19,15 @@ function createOaClient(coreConfig, oaEnv, store) {
   const tokenState = { token: null, expiresAt: 0, refreshing: null };
 
   async function fetchAccessToken() {
-    const r1 = await fetch(`${oaEnv.authBase}/papi/openapi/oauth2/authorize`, {
+    const r1 = await fetchWithTimeout(`${oaEnv.authBase}/papi/openapi/oauth2/authorize`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
       body: new URLSearchParams({ corpid: oaEnv.corpid, response_type: 'code', state: 'bot' }),
-    });
+    }, 15000);
     const d1 = await r1.json();
     if (!d1.code) throw new Error(`authorize 失败: ${JSON.stringify(d1)}`);
 
-    const r2 = await fetch(`${oaEnv.authBase}/papi/openapi/oauth2/access_token`, {
+    const r2 = await fetchWithTimeout(`${oaEnv.authBase}/papi/openapi/oauth2/access_token`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
       body: new URLSearchParams({
@@ -35,7 +36,7 @@ function createOaClient(coreConfig, oaEnv, store) {
         grant_type: 'authorization_code',
         code: d1.code,
       }),
-    });
+    }, 15000);
     const d2 = await r2.json();
     if (!d2.accessToken) throw new Error(`access_token 失败: ${JSON.stringify(d2)}`);
 
@@ -72,18 +73,19 @@ function createOaClient(coreConfig, oaEnv, store) {
     if (rMsgId && String(rMsgId) !== '0') payload.rMsgId = String(rMsgId);
     if (validAt.length) payload.atUsers = validAt;
 
-    const res = await fetch(url, {
+    const res = await fetchWithTimeout(url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
-    });
+    }, 20000);
     return res.json();
   }
 
   async function pushToGroup(text, robotToken, atUsers = [], opts = {}) {
     const tk = await getAccessToken();
     const usedToken = robotToken || opts.fallbackToken || oaEnv.robotWebhookToken;
-    const usedSignSecret = opts.signSecret || oaEnv.robotSignSecret;
+    // opts.signSecret === '' 表示对应连接显式关闭加签，不能回落全局默认密钥
+    const usedSignSecret = opts.signSecret !== undefined ? opts.signSecret : oaEnv.robotSignSecret;
     const validAt = Array.isArray(atUsers)
       ? atUsers.filter((u) => u && u.cid && u.uid).map((u) => ({ cid: String(u.cid), uid: String(u.uid) }))
       : [];
@@ -106,7 +108,7 @@ function createOaClient(coreConfig, oaEnv, store) {
     const effectiveTenantKey = store.getEffectiveTenantKey();
     if (!effectiveUid || !effectiveTenantKey) {
       const lacks = [!effectiveUid && 'PUSH_USER_UID', !effectiveTenantKey && 'PUSH_TENANT_KEY'].filter(Boolean).join(', ');
-      throw new Error(`回推降级到 robot/sendMsg 时缺少 ${lacks}（若已开通 sendGroupMsg 请检查上方警告原因；或补充 ${lacks} 到 core/.env）`);
+      throw new Error(`回推降级到 robot/sendMsg 时缺少 ${lacks}（若已开通 sendGroupMsg 请检查上方警告原因；或补充 ${lacks} 到 config/app.json 或 config/secrets.env）`);
     }
 
     const queryParams = [`access_token=${encodeURIComponent(tk)}`];
@@ -127,11 +129,11 @@ function createOaClient(coreConfig, oaEnv, store) {
         txt: fallbackText,
       };
       if (withAt && validAt.length) payload.atUser = validAt;
-      const res = await fetch(url, {
+      const res = await fetchWithTimeout(url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
-      });
+      }, 20000);
       return res.json();
     };
 
@@ -146,11 +148,10 @@ function createOaClient(coreConfig, oaEnv, store) {
     return { data, usedGroupToken: Boolean(robotToken) };
   }
 
-  let pushChain = Promise.resolve();
+  const sendQueue = createKeyedSendQueue();
   function pushSerial(text, robotToken, atUsers = [], opts = {}) {
-    const run = pushChain.then(() => pushToGroup(text, robotToken, atUsers, opts));
-    pushChain = run.catch(() => {});
-    return run;
+    const key = opts.groupId || robotToken || opts.fallbackToken || oaEnv.robotWebhookToken || 'default';
+    return sendQueue.enqueue(key, () => pushToGroup(text, robotToken, atUsers, opts));
   }
 
   // ---------- 反查群最新触发消息 ID（实现原生气泡引用） ----------
@@ -178,14 +179,14 @@ function createOaClient(coreConfig, oaEnv, store) {
       for (let page = 0; page < 10; page++) {
         const reqData = { type: 1, groupId: String(chatId), limit: pageSize };
         if (cursor) reqData.msgId = cursor;
-        const res = await fetch(url, {
+        const res = await fetchWithTimeout(url, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             user: { uid: effectiveUid, tenant_key: effectiveTenantKey },
             data: reqData,
           }),
-        });
+        }, 15000);
         const data = await res.json();
         const list = data?.data?.group_msgs;
         if (!Array.isArray(list) || !list.length) break;
@@ -236,14 +237,14 @@ function createOaClient(coreConfig, oaEnv, store) {
       try {
         const tk = await getAccessToken();
         const url = `${oaEnv.apiBase}/papi/openapi/api/em/msg/toim/msg/getUserMsg?access_token=${encodeURIComponent(tk)}`;
-        const res = await fetch(url, {
+        const res = await fetchWithTimeout(url, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             user: { uid: effectiveUid, tenant_key: effectiveTenantKey },
             data: { type: 1, groupId: String(chatId), msgId: prevId, limit: 5 },
           }),
-        });
+        }, 15000);
         const data = await res.json();
         const list = data?.data?.group_msgs;
         return Array.isArray(list) ? (list.find((m) => m && String(m.msgid) === String(msgId)) || null) : null;
@@ -391,16 +392,24 @@ function createOaClient(coreConfig, oaEnv, store) {
     ].map((u) => String(u || '').trim()).filter(Boolean))];
     if (!uidList.length) uidList.push('');
 
+    const limitBytes = isImage
+      ? (coreConfig.maxDownloadImageBytes || 20 * 1024 * 1024)
+      : (coreConfig.maxDownloadFileBytes > 0 ? coreConfig.maxDownloadFileBytes : 30 * 1024 * 1024);
+
     let lastErr = '下载失败';
     for (let i = 0; i < uidList.length; i++) {
       const uid = uidList[i];
       const q = uid ? `userid=${encodeURIComponent(uid)}&` : '';
       const url = `${oaEnv.apiBase}/papi/openapi/api/file/v2/common/download/${encodeURIComponent(item.fileId)}`
         + `?${q}access_token=${encodeURIComponent(tk)}`;
-      const res = await fetch(url);
+      const res = await fetchWithTimeout(url, {}, 45000);
       const ct = res.headers.get('content-type') || '';
       const cd = res.headers.get('content-disposition') || '';
-      const buf = Buffer.from(await res.arrayBuffer());
+      const read = await readResponseBytesWithLimit(res, limitBytes, isImage ? '图片' : '文件');
+      if (!read.ok) {
+        return { ok: false, error: read.error };
+      }
+      const buf = read.buf;
 
       if (!res.ok) {
         lastErr = `HTTP ${res.status}: ${buf.toString('utf8').slice(0, 160)}`;
@@ -443,7 +452,7 @@ function createOaClient(coreConfig, oaEnv, store) {
       if (!fetched.ok) return { ok: false, fileId: img.fileId, name: img.name, error: fetched.error };
       const ext = inferImageExt(img.name, fetched.ct || img.mime, fetched.cd);
       const localPath = path.join(coreConfig.imageDir, `${safeId}${ext}`);
-      fs.writeFileSync(localPath, fetched.buf);
+      safeAtomicWriteFile(localPath, fetched.buf);
       return { ok: true, fileId: img.fileId, name: img.name, localPath, bytes: fetched.buf.length, cached: false };
     } catch (e) {
       return { ok: false, fileId: img.fileId, name: img.name, error: e.message };
@@ -483,15 +492,40 @@ function createOaClient(coreConfig, oaEnv, store) {
       }
       const cleanName = sanitizeFileName(rawName, file.ext);
       const localPath = path.join(coreConfig.fileDir, `${safeId}_${cleanName}`);
-      fs.writeFileSync(localPath, fetched.buf);
+      safeAtomicWriteFile(localPath, fetched.buf);
       return { ok: true, fileId: file.fileId, name: rawName || cleanName, localPath, bytes: fetched.buf.length, cached: false };
     } catch (e) {
       return { ok: false, fileId: file.fileId, name: file.name, error: e.message };
     }
   }
 
+  async function testAuth() {
+    const started = Date.now();
+    try {
+      const tk = await fetchAccessToken();
+      return {
+        ok: true,
+        elapsedMs: Date.now() - started,
+        tokenTail: tk ? tk.slice(-4) : '',
+        authBase: oaEnv.authBase,
+        apiBase: oaEnv.apiBase,
+        corpid: oaEnv.corpid,
+      };
+    } catch (e) {
+      return {
+        ok: false,
+        elapsedMs: Date.now() - started,
+        error: e.message || String(e),
+        authBase: oaEnv.authBase,
+        apiBase: oaEnv.apiBase,
+        corpid: oaEnv.corpid,
+      };
+    }
+  }
+
   return {
     getAccessToken,
+    testAuth,
     pushToGroup,
     pushSerial,
     resolveReplyMsgId,

@@ -1,12 +1,12 @@
 ﻿# 泛微 OA 群机器人 sendMsg 联调脚本
-# 用法: .\weaver-robot-test.ps1 [-AppKey xxx] [-AppSecret xxx] [-RobotToken xxx] [-Text "内容"]
+# 用法: .\weaver-robot-test.ps1 [-Base http://oa.example.internal:20600] [-CorpId xxx] [-AppKey xxx] [-AppSecret xxx] [-RobotToken xxx] [-Text "内容"]
 
 param(
-  [string]$Base       = 'http://192.168.2.241:20600',
-  [string]$CorpId     = '52966bce2614a345c925fd1c1885709b',
-  [string]$AppKey     = 'f29549787b423433265f5c63ced9ed80',
-  [string]$AppSecret  = '9d13186ab707c000181fa9d754b98c1e',
-  [string]$RobotToken = 'RenJaCNvI5o27IT_r5yLYgQXH0BeVXA_SmErIZcmxvI=',
+  [string]$Base       = $(if ($env:OA_AUTH_BASE) { $env:OA_AUTH_BASE } else { $env:OA_API_BASE }),
+  [string]$CorpId     = $env:OA_CORPID,
+  [string]$AppKey     = $env:OA_APP_KEY,
+  [string]$AppSecret  = $env:OA_APP_SECRET,
+  [string]$RobotToken = $(if ($env:OA_ROBOT_TOKEN) { $env:OA_ROBOT_TOKEN } else { $env:ROBOT_TOKEN }),
   [string]$Text       = '测试消息，请忽略',
   # 接口注册的真实路径（来自应用管理 -> 接口详情 apiPath）
   [string]$ApiPath    = '/papi/openapi/sapi/em/msg/toim/robot/sendMsg'
@@ -15,6 +15,18 @@ param(
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 $OutputEncoding = [System.Text.Encoding]::UTF8
+
+foreach ($req in @(
+  @{ Arg = '-Base'; Env = 'OA_AUTH_BASE / OA_API_BASE'; Val = $Base },
+  @{ Arg = '-CorpId'; Env = 'OA_CORPID'; Val = $CorpId },
+  @{ Arg = '-AppKey'; Env = 'OA_APP_KEY'; Val = $AppKey },
+  @{ Arg = '-AppSecret'; Env = 'OA_APP_SECRET'; Val = $AppSecret },
+  @{ Arg = '-RobotToken'; Env = 'ROBOT_TOKEN'; Val = $RobotToken }
+)) {
+  if ([string]::IsNullOrWhiteSpace($req.Val)) {
+    throw "缺少参数 $($req.Arg)（或环境变量 $($req.Env)）"
+  }
+}
 
 function Invoke-Form($url, $body) {
   $parts = @()

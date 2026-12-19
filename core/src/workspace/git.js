@@ -86,6 +86,27 @@ function parsePorcelainStatus(stdout) {
   return [...new Set(files)];
 }
 
+function assertSafeGitRef(ref, label = 'branch') {
+  const s = String(ref || '').trim();
+  if (!s) {
+    return { ok: false, error: `${label} 不能为空` };
+  }
+  if (
+    s.startsWith('-')
+    || s.startsWith('/')
+    || s.endsWith('/')
+    || s.endsWith('.')
+    || s.endsWith('.lock')
+    || s.includes('..')
+    || s.includes('@{')
+    || s.includes('//')
+    || /[\x00-\x20\x7f~^:?*[\]\\]/.test(s)
+  ) {
+    return { ok: false, error: `非法的 Git ${label} 名称: ${s}` };
+  }
+  return { ok: true, ref: s };
+}
+
 async function hasOriginRemote(repoPath) {
   const r = await execGit(['remote', 'get-url', 'origin'], repoPath, 10000);
   return r.ok && Boolean(r.stdout.trim());
@@ -178,6 +199,7 @@ module.exports = {
   parseWorktreeList,
   parsePorcelainStatus,
   hasOriginRemote,
+  assertSafeGitRef,
   refExists,
   resolveBaseStartPoint,
   isPidAlive,

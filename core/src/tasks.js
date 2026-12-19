@@ -1,6 +1,6 @@
 const fs = require('node:fs');
 const path = require('node:path');
-const { migrateLegacyDataFile } = require('./utils');
+const { migrateLegacyDataFile, safeAtomicWriteFile } = require('./utils');
 
 // 任务登记表：以「任务」作为多 Agent × 多群隔离与加锁的唯一单位。
 // - 只有在真正开启编码工作区（wt open / wt register / task create）时才创建活跃开发任务，
@@ -9,7 +9,7 @@ const { migrateLegacyDataFile } = require('./utils');
 // - 文件路径统一归一化为 `<repoName>:<relPath>`，消除不同 Worktree 绝对路径前缀导致的重叠漏报。
 function createTaskRegistry(config) {
   const defaultChannel = config.defaultChannel || 'weaver-oa';
-  if (config.weaverDir) {
+  if (config.weaverDir && !config.disableLegacyMigration) {
     migrateLegacyDataFile(config.tasksFile, [path.join(config.weaverDir, 'tasks.json')]);
   }
   let tasks = [];
@@ -27,10 +27,30 @@ function createTaskRegistry(config) {
     }
   }
 
+  function pruneClosedTasks() {
+    const active = [];
+    const closed = [];
+    const now = Date.now();
+    const maxClosedAgeMs = 30 * 86400000;
+    for (const t of tasks) {
+      if (!t) continue;
+      if (t.status === 'done' || t.status === 'abandoned') {
+        closed.push(t);
+      } else {
+        active.push(t);
+      }
+    }
+    if (closed.length <= 200) return;
+    closed.sort((a, b) => Number(b.updatedAt || b.createdAt || 0) - Number(a.updatedAt || a.createdAt || 0));
+    const keptClosed = closed
+      .filter((t, idx) => idx < 200 && (idx < 50 || now - Number(t.updatedAt || t.createdAt || now) <= maxClosedAgeMs));
+    tasks = [...active, ...keptClosed];
+  }
+
   function save() {
     try {
-      fs.mkdirSync(path.dirname(config.tasksFile), { recursive: true });
-      fs.writeFileSync(config.tasksFile, JSON.stringify(tasks, null, 2), 'utf8');
+      pruneClosedTasks();
+      safeAtomicWriteFile(config.tasksFile, JSON.stringify(tasks, null, 2));
     } catch (e) {
       console.error('[ERROR] 写任务登记表失败', config.tasksFile, e.message);
     }

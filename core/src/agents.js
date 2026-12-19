@@ -1,4 +1,5 @@
 const fs = require('node:fs');
+const { resolveSecretPlaceholder } = require('./configuration/schema');
 
 // 开发 Agent 注册表：同一个 weaver 实例下挂载多个开发 Agent。
 // 每个 Agent 可配置独立 OA 机器人凭证/回调路由、后端参数（如 OpenMausBot 的 agentBot）、
@@ -12,7 +13,14 @@ function createAgentManager(config) {
     const out = {};
     for (const [k, v] of Object.entries(rawBinding)) {
       if (v === undefined || v === null) continue;
-      out[k] = typeof v === 'string' ? v.trim() : v;
+      if (typeof v === 'string') {
+        const trimmed = v.trim();
+        out[k] = ['callbackSecret', 'webhookToken', 'signSecret', 'webhookUrl'].includes(k)
+          ? resolveSecretPlaceholder(trimmed, process.env)
+          : trimmed;
+      } else {
+        out[k] = v;
+      }
     }
     if (channelId === 'weaver-oa' || out.webhookPath) {
       const wp = String(out.webhookPath || `/webhook/${channelId}/${agentId}`).trim();
@@ -60,6 +68,8 @@ function createAgentManager(config) {
         return {
           id,
           name: a.name || id,
+          enabled: a.enabled !== false,
+          draft: Boolean(a.draft),
           role: String(a.role || overrides.role || '').trim().toLowerCase(),
           botIds: [...botIds],
           botNames: [...botNames],
@@ -125,30 +135,88 @@ function createAgentManager(config) {
     return listChannelUids('weaver-oa');
   }
 
-  // 解析负责本次消息的开发 Agent：
+  // 解析负责本次消息的开发 Agent（M4 多平台隔离加固）：
   // - 未配置 agents.json（空列表）→ { mode: 'legacy', agent: null }
-  // - 已配置 agents.json → 严格按 agentId / botId / botName 匹配，绝不静默张冠李戴；
-  //   若群里限定了 allowedAgentIds 且命中者不在其中，明确拒绝。
-  function resolveAgent({ agentId = '', botId = '', botName = '', allowedAgentIds = null } = {}) {
+  // - 已配置 agents.json → 严格按 channel 作用域 + agentId / botId / botName 匹配，绝不跨平台张冠李戴；
+  //   同名冲突直接拒绝；草稿/停用拒绝；若群里限定了 allowedAgentIds 且命中者不在其中，明确拒绝。
+  function resolveAgent({ channel = '', agentId = '', botId = '', botName = '', allowedAgentIds = null } = {}) {
     const all = load();
     if (!all.length) return { ok: true, mode: 'legacy', agent: null };
+
+    const ch = String(channel || '').trim();
+    const chScoped = ch ? all.filter((a) => Boolean(a.channels && a.channels[ch])) : all;
+    const pool = ch ? chScoped : all;
 
     let hit = null;
     if (agentId) {
       hit = all.find((a) => a.id === String(agentId)) || null;
+      if (hit && ch && Object.keys(hit.channels || {}).length > 0 && !hit.channels[ch]) {
+        return {
+          ok: false,
+          reason: `连接「${hit.id}」未绑定平台 ${ch}，拒绝跨平台路由`,
+          agent: null,
+        };
+      }
     }
-    if (!hit && (botId || botName)) {
-      hit = all.find((a) => (botId && a.botIds.includes(String(botId)))
-        || (botName && a.botNames.includes(String(botName)))) || null;
+
+    if (!hit && botId) {
+      const uidStr = String(botId).trim();
+      const matches = pool.filter((a) => {
+        const chCfg = ch ? a.channels?.[ch] : null;
+        if (chCfg && chCfg.uid) return String(chCfg.uid) === uidStr;
+        return a.botIds.includes(uidStr);
+      });
+      if (matches.length > 1) {
+        return {
+          ok: false,
+          reason: `平台 ${ch || '*'} 存在多个绑定同一机器人 ID (${uidStr}) 的连接：[${matches.map((m) => m.id).join(', ')}]，已拒绝处理`,
+          agent: null,
+        };
+      }
+      hit = matches[0] || null;
     }
-    // 单 Agent 模式且未显式绑定 oa.uid 时，允许自动识别出的生产机器人直接命中，避免改名/换环境失配
-    if (!hit && all.length === 1 && !all[0].botIds.length) {
+
+    if (!hit && botName) {
+      const nameStr = String(botName).trim();
+      const matches = pool.filter((a) => {
+        const chCfg = ch ? a.channels?.[ch] : null;
+        if (chCfg && chCfg.name) return String(chCfg.name) === nameStr;
+        return a.botNames.includes(nameStr);
+      });
+      if (matches.length > 1) {
+        return {
+          ok: false,
+          reason: `平台 ${ch || '*'} 存在同名机器人「${nameStr}」（连接：[${matches.map((m) => m.id).join(', ')}]），请配置唯一稳定 ID 区分`,
+          agent: null,
+        };
+      }
+      hit = matches[0] || null;
+    }
+
+    // 同平台仅注册了 1 条连接且未显式写 uid 时，允许该平台的单账号连接直接命中（绝不跨平台命中其他平台连接）
+    if (!hit && ch && pool.length === 1) {
+      const only = pool[0];
+      const chCfg = only.channels?.[ch];
+      if (!chCfg?.uid || !botId) {
+        hit = only;
+      }
+    }
+    // 历史兼容：无 channel 信息且仅 1 个未绑定 uid 的全局 Agent
+    if (!hit && !ch && all.length === 1 && !all[0].botIds.length) {
       hit = all[0];
     }
+
     if (!hit) {
       return {
         ok: false,
-        reason: `未匹配到已注册的开发 Agent（agentId=${agentId || '-'}, botId=${botId || '-'}, botName=${botName || '-'}）`,
+        reason: `未匹配到平台 ${ch || '*'} 已注册的连接（agentId=${agentId || '-'}, botId=${botId || '-'}, botName=${botName || '-'}）`,
+        agent: null,
+      };
+    }
+    if (hit.enabled === false || hit.draft) {
+      return {
+        ok: false,
+        reason: `连接「${hit.name || hit.id}」当前为${hit.draft ? '草稿' : '已停用'}状态，拒绝触发`,
         agent: null,
       };
     }

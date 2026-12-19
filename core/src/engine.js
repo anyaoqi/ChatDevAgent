@@ -11,7 +11,7 @@ function formatChannelReply(raw, chCaps = {}) {
   return chCaps.markdown ? text : plainify(text);
 }
 
-function createEngine({ config, storage, groupManager, agentManager, taskRegistry, lockManager, promptBuilder, backendRunner, channelRegistry, runtimeHost }) {
+function createEngine({ config, storage, groupManager, agentManager, taskRegistry, lockManager, promptBuilder, backendRunner, channelRegistry, runtimeHost, onStateChange = null }) {
   // 按「Agent × 群」维护独立队列：
   // - 同一群 + 同一 Agent：严格串行（不打乱同一条会话线程）
   // - 同一 Agent + 不同群（场景 1）：可并行（受单 Agent maxConcurrent 上限约束，OpenMausBot 天然按 --task 独立 thread）
@@ -20,6 +20,153 @@ function createEngine({ config, storage, groupManager, agentManager, taskRegistr
   const agentRunning = new Map(); // agentId -> running count
   const seenSelfMsgIds = new Map(); // 真实触发消息 ID 二次精准去重（防公网隧道双推间隔 > DEDUPE_WINDOW_MS）
   let runningCount = 0;
+  let inFlightInbound = 0;
+  let intakePaused = false;
+  const pausedAgents = new Set();
+  const drainWaiters = new Set();
+  let verifyProbe = { active: false, agentId: '', channel: '', mode: 'inbound_only', requireMention: false, startedAt: 0 };
+
+  function setVerifyProbe(opts = {}) {
+    verifyProbe = {
+      active: Boolean(opts.active),
+      agentId: String(opts.agentId || '').trim(),
+      channel: String(opts.channel || '').trim(),
+      mode: opts.mode === 'full_observe' ? 'full_observe' : 'inbound_only',
+      requireMention: Boolean(opts.requireMention),
+      startedAt: opts.active ? Date.now() : 0,
+    };
+    emitState({
+      stage: 'verify_probe',
+      level: 'info',
+      channel: verifyProbe.channel,
+      agentId: verifyProbe.agentId,
+      summary: verifyProbe.active
+        ? `已开启联调监听（模式=${verifyProbe.mode === 'inbound_only' ? '仅捕获入站不调用AI' : '全链路验证观察'}）`
+        : '已关闭联调监听',
+    });
+    return { ...verifyProbe };
+  }
+
+  function emitTrace(traceId, step) {
+    emitState({
+      stage: step.stage,
+      level: step.level || 'info',
+      traceId,
+      channel: step.channel || '',
+      agentId: step.agentId || '',
+      chatId: step.chatId || '',
+      reason: step.reason || '',
+      summary: step.summary || '',
+      ...(step.pushStatus ? { pushStatus: step.pushStatus } : {}),
+      ...(step.pushError ? { pushError: step.pushError } : {}),
+      ...(step.matchedBot ? { matchedBot: step.matchedBot } : {}),
+      ...(step.actionHint ? { actionHint: step.actionHint } : {}),
+      ...(step.capture ? { capture: step.capture } : {}),
+    });
+  }
+
+  function makeTraceId() {
+    return `tr-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+  }
+
+  function getVerifyProbe() {
+    return { ...verifyProbe };
+  }
+
+  function emitState(ev) {
+    if (typeof onStateChange === 'function') {
+      try {
+        onStateChange(ev);
+      } catch {
+        // 忽略状态回调异常
+      }
+    }
+  }
+
+  function pendingJobs() {
+    const out = [];
+    for (const q of queues.values()) {
+      for (const j of q.pending) out.push(j);
+    }
+    return out;
+  }
+
+  function isAgentDrained(aid) {
+    if ((agentRunning.get(aid) || 0) > 0) return false;
+    for (const q of queues.values()) {
+      if (q.agentId === aid && (q.running || q.pending.length > 0)) return false;
+    }
+    return inFlightInbound === 0;
+  }
+
+  function notifyDrainCheck() {
+    const globalDrained = runningCount === 0 && totalPending() === 0 && inFlightInbound === 0;
+    for (const waiter of [...drainWaiters]) {
+      const done = waiter.agentId ? isAgentDrained(waiter.agentId) : globalDrained;
+      if (done) {
+        drainWaiters.delete(waiter);
+        waiter.resolve();
+      }
+    }
+  }
+
+  function pauseIntake(agentId = '') {
+    const aid = String(agentId || '').trim();
+    if (aid) {
+      pausedAgents.add(aid);
+      emitState({ stage: 'intake', level: 'info', agentId: aid, summary: `连接 ${aid} 已暂停接单` });
+    } else {
+      intakePaused = true;
+      emitState({ stage: 'intake', level: 'info', summary: '核心服务已暂停接收新消息' });
+    }
+    return { paused: intakePaused, pausedAgents: [...pausedAgents] };
+  }
+
+  function resumeIntake(agentId = '') {
+    const aid = String(agentId || '').trim();
+    if (aid) {
+      pausedAgents.delete(aid);
+      emitState({ stage: 'intake', level: 'info', agentId: aid, summary: `连接 ${aid} 已恢复接单` });
+    } else {
+      intakePaused = false;
+      emitState({ stage: 'intake', level: 'info', summary: '核心服务已恢复接收新消息' });
+    }
+    return { paused: intakePaused, pausedAgents: [...pausedAgents] };
+  }
+
+  function waitForDrain(timeoutMs = 15000, agentId = '') {
+    const aid = String(agentId || '').trim();
+    const buildRemaining = () => ({
+      runningCount: aid ? (agentRunning.get(aid) || 0) : runningCount,
+      pendingCount: aid
+        ? [...queues.values()].filter((q) => q.agentId === aid).reduce((sum, q) => sum + q.pending.length, 0)
+        : totalPending(),
+      inFlightInbound,
+      running: aid ? runningJobs().filter((j) => j.agentId === aid) : runningJobs(),
+      pending: aid ? pendingJobs().filter((j) => j.agentId === aid) : pendingJobs(),
+    });
+    const checkDrained = () => (
+      aid ? isAgentDrained(aid) : (runningCount === 0 && totalPending() === 0 && inFlightInbound === 0)
+    );
+    if (checkDrained()) {
+      return Promise.resolve({ drained: true, timedOut: false, remaining: buildRemaining() });
+    }
+    return new Promise((resolve) => {
+      let done = false;
+      const waiter = { agentId: aid, resolve: () => finish(true) };
+      const finish = (drained) => {
+        if (done) return;
+        done = true;
+        drainWaiters.delete(waiter);
+        if (timer) clearTimeout(timer);
+        resolve({ drained, timedOut: !drained, remaining: buildRemaining() });
+      };
+      drainWaiters.add(waiter);
+      const ms = Math.max(0, Number(timeoutMs) || 0);
+      const timer = ms > 0 ? setTimeout(() => finish(false), ms) : null;
+      if (timer && typeof timer.unref === 'function') timer.unref();
+    });
+  }
 
   function resolveAgentLimit(agent) {
     if (agent && Number.isFinite(agent.maxConcurrent) && agent.maxConcurrent >= 1) return agent.maxConcurrent;
@@ -76,7 +223,8 @@ function createEngine({ config, storage, groupManager, agentManager, taskRegistr
 
   async function handleControlCommand(msg) {
     const cmd = String(msg.text || '').trim().toLowerCase();
-    const { channel, chatId, atUsers = [], meta = {}, agent = null } = msg;
+    const { channel, chatId, atUsers = [], meta = {}, agent = null, traceId = '' } = msg;
+    const aid = agent ? agent.id : '';
 
     if (STATUS_KEYWORDS.includes(cmd)) {
       const ctx = groupManager.resolveGroupContext(chatId, channel);
@@ -109,13 +257,44 @@ function createEngine({ config, storage, groupManager, agentManager, taskRegistr
       }
       const text = lines.join('\n');
       console.log(`[指令] /status 通道=${channel} 群=${chatId} agent=${agent?.id || '-'} running=${jobs.length} pending=${totalPending()}`);
+      let pushed = false;
+      let pushError = null;
       if (config.pushEnabled) {
         try {
           await sendViaChannel(channel, { chatId, text, atUsers, meta, markdown: true });
+          pushed = true;
         } catch (e) {
+          pushError = e.message;
           console.log(`[指令回推失败] ${e.message}`);
         }
       }
+      appendJsonl(config.replyLog, {
+        time: new Date().toISOString(),
+        channel,
+        agentId: aid,
+        scid: chatId,
+        from: msg.senderId || '',
+        question: msg.text || '',
+        answer: text,
+        state: 'command',
+        taskId: null,
+        agentError: null,
+        pushed,
+        pushError,
+        pushEnabled: config.pushEnabled,
+      });
+      emitTrace(traceId || makeTraceId(), {
+        stage: 'push',
+        level: pushError ? 'error' : 'info',
+        channel,
+        agentId: aid,
+        chatId,
+        pushStatus: pushError ? 'failed' : (pushed ? 'pushed' : 'skipped'),
+        pushError: pushError || '',
+        summary: pushError
+          ? `指令回推失败：${String(pushError).slice(0, 120)}`
+          : (pushed ? '指令结果已原路回推至来源会话' : '按配置跳过指令回推（PUSH_ENABLED=0）'),
+      });
       return true;
     }
 
@@ -134,17 +313,64 @@ function createEngine({ config, storage, groupManager, agentManager, taskRegistr
         ? `✅ 已清空${scopeTip}等待队列（取消了 ${cleared} 条排队任务，正在执行中的任务不受影响）。`
         : `${scopeTip}当前没有排队中的任务。`;
       console.log(`[指令] /clear 通道=${channel} 群=${chatId} agent=${targetAgentId || '*'} cleared=${cleared}`);
+      let pushed = false;
+      let pushError = null;
       if (config.pushEnabled) {
         try {
           await sendViaChannel(channel, { chatId, text, atUsers, meta, markdown: false });
+          pushed = true;
         } catch (e) {
+          pushError = e.message;
           console.log(`[指令回推失败] ${e.message}`);
         }
       }
+      appendJsonl(config.replyLog, {
+        time: new Date().toISOString(),
+        channel,
+        agentId: aid,
+        scid: chatId,
+        from: msg.senderId || '',
+        question: msg.text || '',
+        answer: text,
+        state: 'command',
+        taskId: null,
+        agentError: null,
+        pushed,
+        pushError,
+        pushEnabled: config.pushEnabled,
+      });
+      emitTrace(traceId || makeTraceId(), {
+        stage: 'push',
+        level: pushError ? 'error' : 'info',
+        channel,
+        agentId: aid,
+        chatId,
+        pushStatus: pushError ? 'failed' : (pushed ? 'pushed' : 'skipped'),
+        pushError: pushError || '',
+        summary: pushError
+          ? `指令回推失败：${String(pushError).slice(0, 120)}`
+          : (pushed ? '指令结果已原路回推至来源会话' : '按配置跳过指令回推（PUSH_ENABLED=0）'),
+      });
       return true;
     }
 
     if (runtimeHost) {
+      let customReplyCalled = false;
+      let customPushed = false;
+      let customPushError = null;
+      const trackedReply = async (replyText, opts = {}) => {
+        customReplyCalled = true;
+        try {
+          const res = await sendViaChannel(channel, { chatId, text: replyText, atUsers, meta, ...opts });
+          if (config.pushEnabled && res?.pushed !== false && res?.dryRun !== true) {
+            customPushed = true;
+          }
+          return res;
+        } catch (e) {
+          customPushError = e.message;
+          throw e;
+        }
+      };
       const handled = await runtimeHost.runCustomCommand(cmd, {
         channel,
         chatId,
@@ -155,9 +381,25 @@ function createEngine({ config, storage, groupManager, agentManager, taskRegistr
         atUsers,
         meta,
         agent,
-        reply: (replyText, opts = {}) => sendViaChannel(channel, { chatId, text: replyText, atUsers, meta, ...opts }),
+        reply: trackedReply,
       });
-      if (handled) return true;
+      if (handled) {
+        if (customReplyCalled) {
+          emitTrace(traceId || makeTraceId(), {
+            stage: 'push',
+            level: customPushError ? 'error' : 'info',
+            channel,
+            agentId: aid,
+            chatId,
+            pushStatus: customPushError ? 'failed' : (customPushed ? 'pushed' : 'skipped'),
+            pushError: customPushError || '',
+            summary: customPushError
+              ? `扩展指令回推失败：${String(customPushError).slice(0, 120)}`
+              : (customPushed ? '扩展指令回复已原路回推至来源会话' : '按配置跳过扩展指令回推（PUSH_ENABLED=0）'),
+          });
+        }
+        return true;
+      }
     }
 
     return false;
@@ -180,7 +422,16 @@ function createEngine({ config, storage, groupManager, agentManager, taskRegistr
       return;
     }
 
+    job.enqueuedAt = Date.now();
     q.pending.push(job);
+    emitTrace(job.traceId || makeTraceId(), {
+      stage: 'queue',
+      level: 'info',
+      channel: job.channel,
+      agentId: q.agentId,
+      chatId: job.chatId,
+      summary: `已入队（队列第 ${q.pending.length} 位）：${String(job.quoteSummary || job.question || '').slice(0, 60)}`,
+    });
     const agentBusy = (agentRunning.get(q.agentId) || 0) >= q.maxConcurrent;
     const globalBusy = runningCount >= config.maxParallel;
     if (q.running || agentBusy || globalBusy) {
@@ -235,6 +486,9 @@ function createEngine({ config, storage, groupManager, agentManager, taskRegistr
     agentRunning.set(q.agentId, (agentRunning.get(q.agentId) || 0) + 1);
     try {
       while (q.pending.length) {
+        if (config.conflictStrategy === 'a' && hasRunningProjectOverlap(q.pending[0]?.projects)) {
+          break;
+        }
         const job = q.pending.shift();
         q.current = {
           channel: job.channel,
@@ -245,6 +499,14 @@ function createEngine({ config, storage, groupManager, agentManager, taskRegistr
           projects: job.projects || [],
           startedAt: Date.now(),
         };
+        emitTrace(job.traceId || makeTraceId(), {
+          stage: 'running',
+          level: 'info',
+          channel: job.channel,
+          agentId: q.current.agentId,
+          chatId: job.chatId,
+          summary: `开始调用本地 Bot：${String(job.quoteSummary || job.question || '').slice(0, 60)}`,
+        });
         try {
           await handleJob(job);
         } catch (e) {
@@ -259,6 +521,14 @@ function createEngine({ config, storage, groupManager, agentManager, taskRegistr
             });
           }
           q.current = null;
+          emitTrace(job.traceId || makeTraceId(), {
+            stage: 'completed',
+            level: 'info',
+            channel: job.channel,
+            agentId: job.agent ? job.agent.id : '',
+            chatId: job.chatId,
+            summary: `本轮调用结束：${String(job.quoteSummary || job.question || '').slice(0, 60)}`,
+          });
         }
       }
     } finally {
@@ -267,7 +537,11 @@ function createEngine({ config, storage, groupManager, agentManager, taskRegistr
       const nextCount = Math.max(0, (agentRunning.get(q.agentId) || 1) - 1);
       if (nextCount === 0) agentRunning.delete(q.agentId);
       else agentRunning.set(q.agentId, nextCount);
+      if (!q.pending.length) {
+        queues.delete(q.key);
+      }
       schedule();
+      notifyDrainCheck();
     }
   }
 
@@ -327,7 +601,16 @@ function createEngine({ config, storage, groupManager, agentManager, taskRegistr
 
     const ch = channelRegistry.get(channel);
     const chCaps = ch?.capabilities || {};
-    const backgroundAnswer = formatChannelReply(background.text || '', chCaps);
+    let backgroundAnswer = formatChannelReply(background.text || '', chCaps);
+    if (backgroundAnswer && runtimeHost && typeof runtimeHost.runBeforeReply === 'function') {
+      const bgAgent = delivery.agentId && agentManager ? agentManager.getById(delivery.agentId) : null;
+      backgroundAnswer = await runtimeHost.runBeforeReply(backgroundAnswer, {
+        channel,
+        chatId,
+        agent: bgAgent,
+        delivery,
+      });
+    }
     if (!backgroundAnswer) return { pushed: false, skipped: true };
 
     let backgroundPushed = false;
@@ -351,6 +634,7 @@ function createEngine({ config, storage, groupManager, agentManager, taskRegistr
     appendJsonl(config.replyLog, {
       time: new Date().toISOString(),
       channel,
+      agentId: delivery.agentId || '',
       scid: chatId,
       from: delivery.senderId || '',
       question: delivery.question || '',
@@ -367,6 +651,23 @@ function createEngine({ config, storage, groupManager, agentManager, taskRegistr
     });
     console.log(`[后台回答] ${backgroundAnswer}`);
     console.log(`[后台已回推] ${backgroundPushed}${backgroundPushError ? ` (${backgroundPushError})` : ''}`);
+    const pushStep = {
+      stage: 'push',
+      level: backgroundPushError ? 'error' : 'info',
+      channel,
+      agentId: delivery.agentId || '',
+      chatId,
+      pushStatus: backgroundPushError ? 'failed' : (backgroundPushed ? 'pushed' : 'skipped'),
+      pushError: backgroundPushError || '',
+      summary: backgroundPushError
+        ? `后台回推失败：${backgroundPushError}`
+        : (backgroundPushed ? '后台任务结果已原路回推' : '后台任务结果按配置跳过回推'),
+    };
+    if (delivery.traceId) {
+      emitTrace(delivery.traceId, pushStep);
+    } else {
+      emitState(pushStep);
+    }
     return { pushed: backgroundPushed, error: backgroundPushError };
   }
 
@@ -412,9 +713,10 @@ function createEngine({ config, storage, groupManager, agentManager, taskRegistr
           pushError = e.message;
         }
       }
+      const resetAgentId = agent ? agent.id : '';
       appendJsonl(config.replyLog, {
         time: new Date().toISOString(),
-        channel, scid: chatId, from: senderId, question,
+        channel, agentId: resetAgentId, scid: chatId, from: senderId, question,
         answer: notice, state: 'reset', taskId: null,
         agentError: null, pushed, pushError,
         pushEnabled: config.pushEnabled,
@@ -423,6 +725,18 @@ function createEngine({ config, storage, groupManager, agentManager, taskRegistr
         sessionBefore: null, sessionReused: false,
       });
       console.log(`[会话] 通道=${channel} 群=${chatId} 已按关键词换新会话`);
+      emitTrace(job.traceId || makeTraceId(), {
+        stage: 'push',
+        level: pushError ? 'error' : 'info',
+        channel,
+        agentId: resetAgentId,
+        chatId,
+        pushStatus: pushError ? 'failed' : (pushed ? 'pushed' : 'skipped'),
+        pushError: pushError || '',
+        summary: pushError
+          ? `原路回推失败：${String(pushError).slice(0, 120)}`
+          : (pushed ? '已原路回推重置会话提示' : '按配置跳过回推（PUSH_ENABLED=0）'),
+      });
       return;
     }
 
@@ -474,6 +788,7 @@ function createEngine({ config, storage, groupManager, agentManager, taskRegistr
 
     let reused = Boolean(existing);
     const delivery = {
+      traceId: job.traceId || '',
       channel,
       chatId,
       senderId,
@@ -505,16 +820,20 @@ function createEngine({ config, storage, groupManager, agentManager, taskRegistr
       // Mira 助手先回接单话术、后完成后台任务时，由适配器异步回传明确标注的对外回复。
       onBackgroundReply: (background) => deliverBackgroundReply(delivery, background),
     };
-    let r = await backendRunner.runAgent(promptText, existing, images, runCtx);
+    let r;
+    try {
+      r = await backendRunner.runAgent(promptText, existing, images, runCtx);
 
-    // 复用旧会话失败时退回新会话重试一次（刻意静默的后台结果不重试）
-    if (existing && (!r.ok || (!r.text && !r.silent))) {
-      console.log(`[会话] 通道=${channel} 群=${chatId} 复用 ${existing} 失败，退回新会话重试`);
-      storage.forgetSession(channel, sessionChatId);
-      r = await backendRunner.runAgent(promptText, null, images, runCtx);
-      reused = false;
+      // 复用旧会话失败时退回新会话重试一次（刻意静默的后台结果不重试）
+      if (existing && (!r.ok || (!r.text && !r.silent))) {
+        console.log(`[会话] 通道=${channel} 群=${chatId} 复用 ${existing} 失败，退回新会话重试`);
+        storage.forgetSession(channel, sessionChatId);
+        r = await backendRunner.runAgent(promptText, null, images, runCtx);
+        reused = false;
+      }
+    } finally {
+      if (receiptTimer) clearTimeout(receiptTimer);
     }
-    if (receiptTimer) clearTimeout(receiptTimer);
     console.log(`[会话] 通道=${channel} 群=${chatId} ${reused ? '沿用 ' + existing : '新开会话'}`);
 
     let answer = '';
@@ -537,6 +856,9 @@ function createEngine({ config, storage, groupManager, agentManager, taskRegistr
       taskId = r.taskId || null;
       contextTokens = r.contextTokens ?? null;
       answer = formatChannelReply(r.text || '', chCaps);
+      if (answer && runtimeHost && typeof runtimeHost.runBeforeReply === 'function') {
+        answer = await runtimeHost.runBeforeReply(answer, { channel, chatId, agent, delivery });
+      }
       if (!answer) {
         error = `Agent 未给出可回推文本（state=${state}）`;
       } else {
@@ -622,7 +944,7 @@ function createEngine({ config, storage, groupManager, agentManager, taskRegistr
 
     appendJsonl(config.replyLog, {
       time: new Date().toISOString(),
-      channel, scid: chatId, from: senderId, question,
+      channel, agentId: agent ? agent.id : '', scid: chatId, from: senderId, question,
       answer, state, taskId,
       agentError: error,
       pushed, pushError,
@@ -646,6 +968,31 @@ function createEngine({ config, storage, groupManager, agentManager, taskRegistr
       console.log(`[已回推] ${pushed}${config.pushEnabled ? '' : '（PUSH_ENABLED=0，未回推）'}`);
     }
 
+    emitTrace(job.traceId || makeTraceId(), {
+      stage: runnerSilent && state === 'told' ? 'background_wait' : 'push',
+      level: (error || pushError) ? 'error' : (state === 'asking' ? 'warning' : 'info'),
+      channel,
+      agentId: agent ? agent.id : '',
+      chatId,
+      pushStatus: pushError
+        ? 'failed'
+        : (pushed ? 'pushed' : (runnerSilent && state === 'told' ? 'waiting_background' : (isSilentReply ? 'silent' : (!config.pushEnabled ? 'skipped' : (error ? 'failed' : 'none'))))),
+      pushError: pushError || error || '',
+      matchedBot: agent ? `${agent.overrides?.agentBackend || config.agentBackend}` : config.agentBackend,
+      actionHint: error
+        ? 'agents'
+        : (pushError ? 'channels' : (!config.pushEnabled ? 'settings:policy' : '')),
+      summary: error
+        ? `调用失败：${String(error).slice(0, 120)}`
+        : (pushError
+          ? `原路回推失败：${String(pushError).slice(0, 120)}`
+          : (pushed
+            ? '已原路回推至来源会话'
+            : (runnerSilent && state === 'told'
+              ? '已转交后台线程执行，等待后台最终结果'
+              : (!config.pushEnabled ? '按配置跳过回推（PUSH_ENABLED=0）' : '本轮静默处理（未外发群消息）')))),
+    });
+
     if (runtimeHost) {
       await runtimeHost.runAfterReply({
         channel, chatId, senderId, senderName, question, answer, error, pushed, suppressed, pushError, taskId, contextTokens, meta, agent,
@@ -655,6 +1002,20 @@ function createEngine({ config, storage, groupManager, agentManager, taskRegistr
 
   // 统一入口：由任意聊天平台插件调用，传入标准化后的 InboundMessage
   async function handleInbound(rawMsg) {
+    const traceId = makeTraceId();
+    if (intakePaused) {
+      console.log(`[暂停] 核心已暂停接单，忽略入站事件：通道=${rawMsg?.channel || 'unknown'} 群=${rawMsg?.chatId || '-'}`);
+      emitTrace(traceId, {
+        stage: 'ignored',
+        level: 'warning',
+        channel: rawMsg?.channel || 'unknown',
+        chatId: rawMsg?.chatId || '',
+        reason: 'paused',
+        actionHint: 'overview',
+        summary: '核心已暂停接单，忽略新入站事件',
+      });
+      return { accepted: false, reason: 'paused' };
+    }
     let msg = rawMsg;
     if (runtimeHost) {
       const hookRes = await runtimeHost.runBeforeInbound(msg);
@@ -684,13 +1045,105 @@ function createEngine({ config, storage, groupManager, agentManager, taskRegistr
     const botId = String(msg.botId || '');
     const botName = String(msg.botName || '');
 
+    // 自动记录群内活跃成员（发言人与被 @ 人员），供桌面端群聊配置直接点选
+    if (chatId && storage && typeof storage.rememberMember === 'function') {
+      if (senderId && senderId !== botId) {
+        storage.rememberMember(channel, chatId, senderId, senderName);
+      }
+      for (const m of mentionedUsers) {
+        const mUid = String(m?.uid || '').trim();
+        if (mUid && mUid !== botId) {
+          storage.rememberMember(channel, chatId, mUid, String(m?.name || '').trim());
+        }
+      }
+    }
+
+    if (meta?.identitySynced?.agentId) {
+      const synced = meta.identitySynced;
+      emitTrace(traceId, {
+        stage: 'identity_synced',
+        level: 'info',
+        channel,
+        agentId: synced.agentId,
+        chatId,
+        identity: synced,
+        summary: `自动识别平台机器人：${synced.name || synced.agentId}${synced.uid ? ` (${synced.uid})` : ''}`,
+      });
+    }
+
+    // 向导入站联调捕获（§3 第三步 / 第四步）：
+    // - inbound_only 模式在下载、扩展、AI 与自动任务之前立即拦截，绝不调用 AI；
+    // - full_observe 模式记录真实入站供第四步验收，同时继续正常业务链路。
+    let probeAgentId = explicitAgentId;
+    if (verifyProbe.active && !probeAgentId && verifyProbe.agentId && agentManager) {
+      try {
+        const preProbe = agentManager.resolveAgent({
+          channel,
+          agentId: '',
+          botId,
+          botName,
+        });
+        if (preProbe?.ok && preProbe.agent?.id) {
+          probeAgentId = preProbe.agent.id;
+        }
+      } catch {
+        // 忽略探测解析异常
+      }
+    }
+    const probeMatch = verifyProbe.active
+      && (!verifyProbe.channel || verifyProbe.channel === channel)
+      && (!verifyProbe.agentId || verifyProbe.agentId === probeAgentId)
+      && (!verifyProbe.requireMention || mentioned);
+    if (probeMatch) {
+      const capture = {
+        traceId,
+        channel,
+        channelName,
+        agentId: probeAgentId,
+        botId,
+        botName,
+        chatId,
+        chatType,
+        senderId,
+        senderName,
+        mentioned,
+        routePath: String(meta?.routePath || ''),
+        textPreview: question.slice(0, 80),
+        mode: verifyProbe.mode,
+        at: new Date().toISOString(),
+        ts: Date.now(),
+      };
+      emitTrace(traceId, {
+        stage: 'verify_capture',
+        level: 'info',
+        channel,
+        agentId: probeAgentId,
+        chatId,
+        capture,
+        summary: `联调捕获入站：群=${chatId || '-'} 发送人=${senderName || senderId || '-'}`,
+      });
+      if (verifyProbe.mode === 'inbound_only') {
+        console.log(`[联调捕获] 通道=${channel} 路由Agent=${probeAgentId || '-'} 群=${chatId || '-'} 发送人=${senderName || senderId || '-'}（仅捕获入站，不调用AI）`);
+        return { accepted: true, verifyCaptured: true, skippedExecution: true };
+      }
+    }
+
+    emitTrace(traceId, {
+      stage: 'inbound',
+      level: 'info',
+      channel,
+      agentId: probeAgentId || explicitAgentId,
+      chatId,
+      summary: `收到入站事件（群=${chatId || '-'}，发送人=${senderName || senderId || '-'}）`,
+    });
+
     // 1. 过滤空握手包（私聊无正文/媒体/引用时也视为无内容事件，保留群聊「纯@带历史」能力）
     const hasContent = Boolean(question || rawImages.length || rawFiles.length || (ref && ref.content));
     if (!hasContent && (chatType === 'private' || !mentioned)) {
       return { accepted: false, reason: 'empty' };
     }
 
-    // 2. 统一去重
+    // 2. 统一去重（按 agentId/botId 隔离，避免同群两个机器人互删合法事件）
     const imgKeyPart = rawImages.map((i) => i.fileId || i.localPath || '').filter(Boolean).join(',');
     const fileKeyPart = rawFiles.map((f) => f.fileId || f.localPath || '').filter(Boolean).join(',');
     const refKeyPart = ref?.id ? `ref:${ref.id}` : (ref?.content ? `ref:${ref.content.slice(0, 24)}` : '');
@@ -702,7 +1155,8 @@ function createEngine({ config, storage, groupManager, agentManager, taskRegistr
       (!question && mentioned) ? 'pure_mention' : '',
     ].filter(Boolean).join('|');
 
-    const gap = storage.duplicateGap(channel, chatId, senderId, dedupeSeed);
+    const dedupeScope = explicitAgentId || botId || '';
+    const gap = storage.duplicateGap(channel, chatId, senderId, dedupeSeed, dedupeScope);
     if (gap !== null) {
       console.log(`[去重] 通道=${channel} 跳过重复推送（间隔 ${gap}ms）: ${question || ref?.content?.slice(0, 30) || (imgKeyPart ? `[图片 ${imgKeyPart}]` : (fileKeyPart ? `[附件 ${fileKeyPart}]` : '@机器人'))}`);
       return { accepted: false, reason: 'duplicate', gap };
@@ -765,6 +1219,7 @@ function createEngine({ config, storage, groupManager, agentManager, taskRegistr
         // 只有命中代答对象时才提前解析当前回调对应的 Agent，用于选出属于它的代答规则
         if (agentManager) {
           const pre = agentManager.resolveAgent({
+            channel,
             agentId: explicitAgentId,
             botId,
             botName,
@@ -797,22 +1252,43 @@ function createEngine({ config, storage, groupManager, agentManager, taskRegistr
         return;
       }
 
-      // 直接 @机器人触发：仅使用原有白名单，不受代答配置影响
-      if (!isInternal && mentioned && !groupManager.isAllowedTriggerUser(chatId, senderId, channel)) {
+      // 直接触发（含 @ 机器人与 REQUIRE_MENTION=0 时的免 @ 直触）：统一校验发送人白名单
+      if (!isInternal && !delegate && !groupManager.isAllowedTriggerUser(chatId, senderId, channel)) {
         console.log(`[权限] 忽略非白名单用户直接触发：通道=${channel} 群=${chatId} 发送人=${senderName || '未知'} (uid=${senderId})`);
+        emitTrace(traceId, {
+          stage: 'permission',
+          level: 'warning',
+          channel,
+          agentId: explicitAgentId,
+          chatId,
+          reason: 'user_not_allowed',
+          actionHint: 'groups',
+          summary: `发送人 ${senderName || senderId} 不在允许触发白名单中，已忽略`,
+        });
         return;
       }
 
       // @被代答人员触发：使用独立代答白名单，不沿用直接 @机器人白名单
       if (!isInternal && delegate && !delegateAllowed) {
         console.log(`[权限] 忽略非代答白名单用户 @${delegate.name || '被代答人员'}：通道=${channel} 群=${chatId} 发送人=${senderName || '未知'} (uid=${senderId})`);
+        emitTrace(traceId, {
+          stage: 'permission',
+          level: 'warning',
+          channel,
+          agentId: explicitAgentId,
+          chatId,
+          reason: 'delegate_not_allowed',
+          actionHint: 'groups',
+          summary: `发送人 ${senderName || senderId} 无权触发代答，已忽略`,
+        });
         return;
       }
 
-      // 路由并严格校验目标开发 Agent（已配置 agents.json 时绝不静默张冠李戴）
+      // 路由并严格校验目标开发 Agent（已配置 agents.json 时绝不跨平台张冠李戴）
       let agent = preResolvedAgent;
       if (agentManager && !agent) {
         const resolved = agentManager.resolveAgent({
+          channel,
           agentId: explicitAgentId,
           botId,
           botName,
@@ -820,11 +1296,45 @@ function createEngine({ config, storage, groupManager, agentManager, taskRegistr
         });
         if (!resolved.ok) {
           console.log(`[路由拒绝] 通道=${channel} 群=${chatId}: ${resolved.reason}`);
+          emitTrace(traceId, {
+            stage: 'route',
+            level: 'warning',
+            channel,
+            agentId: explicitAgentId,
+            chatId,
+            reason: 'route_rejected',
+            actionHint: 'connections',
+            summary: resolved.reason,
+          });
           return;
         }
         agent = resolved.agent;
       }
-      if (agent) console.log(`[路由] 群=${chatId} -> Agent=${agent.id}（route=${explicitAgentId || '-'} botId=${botId || '-'}）`);
+      if (agent && pausedAgents.has(agent.id)) {
+        console.log(`[暂停] 通道=${channel} 群=${chatId} 连接 ${agent.id} 已暂停接单，跳过触发`);
+        emitTrace(traceId, {
+          stage: 'route',
+          level: 'warning',
+          channel,
+          agentId: agent.id,
+          chatId,
+          reason: 'agent_paused',
+          actionHint: 'overview',
+          summary: `连接 ${agent.id} 已暂停接单，跳过本次触发`,
+        });
+        return;
+      }
+      if (agent) {
+        console.log(`[路由] 群=${chatId} -> Agent=${agent.id}（route=${explicitAgentId || '-'} botId=${botId || '-'}）`);
+        emitTrace(traceId, {
+          stage: 'route',
+          level: 'info',
+          channel,
+          agentId: agent.id,
+          chatId,
+          summary: `已匹配固定连接 ${agent.name || agent.id}（${agent.overrides?.agentBackend || config.agentBackend}）`,
+        });
+      }
 
       // 代答只允许交给本群对应代答规则指定的 Agent，避免同群其他机器人抢答
       if (delegate && delegate.agentId && (!agent || agent.id !== delegate.agentId)) {
@@ -833,7 +1343,7 @@ function createEngine({ config, storage, groupManager, agentManager, taskRegistr
       }
 
       // 轻量群控指令（/status、/clear 及扩展插件自定义指令）：放在路由之后，确保只影响目标 Agent
-      if (!isInternal && question && await handleControlCommand({ channel, chatId, chatType, senderId, senderName, text: question, atUsers, meta, agent })) {
+      if (!isInternal && question && await handleControlCommand({ traceId, channel, chatId, chatType, senderId, senderName, text: question, atUsers, meta, agent })) {
         return;
       }
 
@@ -865,12 +1375,17 @@ function createEngine({ config, storage, groupManager, agentManager, taskRegistr
         for (const [k, ts] of seenSelfMsgIds) {
           if (now - ts > 120000) seenSelfMsgIds.delete(k);
         }
+        if (seenSelfMsgIds.size >= 5000) {
+          const oldest = seenSelfMsgIds.keys().next().value;
+          if (oldest !== undefined) seenSelfMsgIds.delete(oldest);
+        }
         const msgKey = `${channel}|${agent?.id || botId || 'default'}|${chatId}|${resolvedSelfMsgId}`;
         const prevTs = seenSelfMsgIds.get(msgKey);
         if (prevTs && now - prevTs <= 120000) {
           console.log(`[去重/msgId] 通道=${channel} 跳过重复消息 rMsgId=${resolvedSelfMsgId}（间隔 ${now - prevTs}ms）`);
           return;
         }
+        if (prevTs !== undefined) seenSelfMsgIds.delete(msgKey);
         seenSelfMsgIds.set(msgKey, now);
       }
 
@@ -878,6 +1393,7 @@ function createEngine({ config, storage, groupManager, agentManager, taskRegistr
       console.log(`[收到] 通道=${channel} 群=${chatId} 触发人=${senderName || senderId}${delegateTriggered ? ` 代答对象=${delegate.name || delegate.uid || '-'}` : ''} 问题=${JSON.stringify(effectiveQuestion)}${ref?.content ? ' [带引用]' : ''}${replyMsgId ? ` [rMsgId=${replyMsgId}]` : ''}${okImages.length ? ` 附带${okImages.length}张图` : ''}${okFiles.length ? ` 附带${okFiles.length}个附件` : ''}（${trigger ? `命中「${trigger}」带 ${history.length} 条历史` : '未依赖上下文，不带历史'}）`);
 
       enqueue({
+        traceId,
         channel,
         channelName,
         chatType,
@@ -893,20 +1409,40 @@ function createEngine({ config, storage, groupManager, agentManager, taskRegistr
         ref,
         replyMsgId,
         meta,
+        agentId: agent ? agent.id : '_default',
         agent,
         delegate: delegateTriggered ? delegate : null,
         projects: (groupCtx?.resolvedProjects || []).map((p) => p.key),
       });
     };
 
-    processAsync().catch((e) => console.error(`[ERROR] 通道=${channel} 异步处理消息失败:`, e.message));
+    inFlightInbound++;
+    processAsync()
+      .catch((e) => console.error(`[ERROR] 通道=${channel} 异步处理消息失败:`, e.message))
+      .finally(() => {
+        inFlightInbound = Math.max(0, inFlightInbound - 1);
+        notifyDrainCheck();
+      });
     return { accepted: true };
   }
 
   return {
     handleInbound,
     deliverBackgroundReply,
-    getQueueStatus: () => ({ runningCount, running: runningJobs(), pendingCount: totalPending() }),
+    pauseIntake,
+    resumeIntake,
+    waitForDrain,
+    setVerifyProbe,
+    getVerifyProbe,
+    getQueueStatus: () => ({
+      runningCount,
+      running: runningJobs(),
+      pendingCount: totalPending(),
+      pending: pendingJobs(),
+      inFlightInbound,
+      paused: intakePaused,
+      pausedAgents: [...pausedAgents],
+    }),
   };
 }
 

@@ -1,0 +1,58 @@
+{
+  "_comment": "ChatDevAgent 统一应用配置模板（复制为 core/config/app.json 后生效）。敏感密钥请放到 config/secrets.env，本机临时覆盖请放到 config/local.env。",
+  "version": 1,
+  "server": {
+    "port": 17173,
+    "host": "0.0.0.0",
+    "publicBaseUrl": ""
+  },
+  "channels": {
+    "enabled": ["weaver-oa"],
+    "weaverOa": {
+      "authMode": "oauth2",
+      "authBase": "http://your-oa-host:20600",
+      "apiBase": "http://your-oa-host:10600",
+      "corpid": "your_corpid_here",
+      "useSendGroupMsg": true,
+      "enableMarkdown": true
+    }
+  },
+  "runners": {
+    "defaultBackend": "openbot",
+    "openbot": {
+      "agent": "开发Agent"
+    }
+  },
+  "policy": {
+    "pushEnabled": true,
+    "requireMention": true,
+    "allowedTriggerUsers": ["your_oa_user_uid"],
+    "maxParallel": 3,
+    "agentMaxConcurrent": 2,
+    "conflictStrategy": "auto",
+    "receipt": {
+      "enabled": true
+    },
+    "session": {
+      "idleMs": 43200000,
+      "maxContextTokens": 0
+    },
+    "history": {
+      "enabled": true
+    }
+  },
+  "worktree": {
+    "gitBaseBranch": "master",
+    "gitTestBranches": ["test", "dev"],
+    "gc": {
+      "enabled": true
+    }
+  },
+  "modules": {
+    "extensions": [],
+    "trackers": []
+  },
+  "storage": {
+    "maxDownloadFileMb": 30
+  }
+}

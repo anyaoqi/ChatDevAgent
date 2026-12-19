@@ -1,4 +1,15 @@
+const crypto = require('node:crypto');
 const { appendJsonl } = require('../../core/src/utils');
+
+function timingSafeSecretEqual(a, b) {
+  const sa = String(a || '');
+  const sb = String(b || '');
+  if (!sa || !sb) return false;
+  const da = crypto.createHash('sha256').update(sa, 'utf8').digest();
+  const db = crypto.createHash('sha256').update(sb, 'utf8').digest();
+  return crypto.timingSafeEqual(da, db);
+}
+const { syncLearnedChannelIdentity } = require('../../core/src/configuration/writer');
 const { createOaStore } = require('./store');
 const { createOaClient } = require('./client');
 const {
@@ -15,6 +26,7 @@ const {
 } = require('./parser');
 
 function createWeaverOaChannel(coreConfig) {
+  const syncedIdentityCache = new Map();
   const robotUids = String(process.env.ROBOT_UID || '').split(',').map((s) => s.trim()).filter(Boolean);
   const oaEnv = {
     callbackSecret: process.env.CALLBACK_SECRET || '',
@@ -43,10 +55,11 @@ function createWeaverOaChannel(coreConfig) {
   ].filter(([, v]) => !String(v || '').trim()).map(([k]) => k);
 
   if (missing.length) {
-    throw new Error(`[weaver-oa] 缺少必填环境变量: ${missing.join(', ')}（请在 core/.env 中配置）`);
+    throw new Error(`[weaver-oa] 缺少必填配置: ${missing.join(', ')}（请在 config/app.json 与 config/secrets.env 中配置）`);
   }
 
   let agentManagerRef = null;
+  let lastInboundAt = null;
   const store = createOaStore(coreConfig, oaEnv);
   const client = createOaClient(coreConfig, oaEnv, store);
   const inboundDedupe = new Map(); // 同步入口去重（位于所有 await 之前，消除 OA 双推并发竞态）
@@ -71,7 +84,7 @@ function createWeaverOaChannel(coreConfig) {
           name: oaCfg?.name || a.name || a.id,
           callbackSecret: oaCfg?.callbackSecret || oaEnv.callbackSecret,
           webhookToken: oaCfg?.webhookToken || oaEnv.robotWebhookToken,
-          signSecret: oaCfg?.signSecret || oaEnv.robotSignSecret,
+          signSecret: oaCfg?.security?.signEnabled === false ? '' : (oaCfg?.signSecret || oaEnv.robotSignSecret),
         };
       }
     }
@@ -154,15 +167,21 @@ function createWeaverOaChannel(coreConfig) {
 
     listKnownChats: store.listKnownChats,
     hasChatRoute: store.hasChatRoute,
+    getStatus() {
+      return {
+        state: 'listening',
+        authenticated: true,
+        lastInboundAt,
+        lastError: '',
+        details: { authBase: oaEnv.authBase, apiBase: oaEnv.apiBase },
+      };
+    },
 
     async start(ctx) {
       agentManagerRef = ctx.services?.agentManager || null;
 
       function resolveRouteBot(pathname) {
         const clean = String(pathname || '').split('?')[0];
-        if (clean === '/callback' || clean === '/webhook/weaver-oa') {
-          return { found: true, bot: resolveBotConfig('') };
-        }
         if (agentManagerRef) {
           const byPath = agentManagerRef.findByChannelPath
             ? agentManagerRef.findByChannelPath('weaver-oa', clean)
@@ -174,21 +193,44 @@ function createWeaverOaChannel(coreConfig) {
             if (byId) return { found: true, bot: resolveBotConfig(byId.id) };
           }
         }
+        if (clean === '/callback' || clean === '/webhook/weaver-oa') {
+          const hasConfiguredOaAgents = agentManagerRef && typeof agentManagerRef.load === 'function'
+            && agentManagerRef.load().some((a) => !a?.draft && a?.enabled !== false && (a?.channels?.['weaver-oa'] || a?.oa));
+          if (hasConfiguredOaAgents && !oaEnv.callbackSecret && process.env.OA_ALLOW_INSECURE_NO_SECRET !== '1') {
+            return { found: false, bot: null };
+          }
+          return { found: true, bot: resolveBotConfig('') };
+        }
         return { found: false, bot: null };
       }
 
-      const handleCallback = async (req, res, { raw, body, pathname }) => {
+      const redactHeadersForLog = (headers = {}) => {
+        const out = {};
+        for (const [k, v] of Object.entries(headers || {})) {
+          const lk = String(k).toLowerCase();
+          if (lk === 'secret' || lk === 'authorization' || lk.includes('token') || lk.includes('key') || lk.includes('cookie')) {
+            out[k] = v ? '****' : '';
+          } else {
+            out[k] = v;
+          }
+        }
+        return out;
+      };
+
+      const logSanitizedRequest = (stage, req, pathname, extra = {}) => {
         appendJsonl(coreConfig.reqLog, {
           time: new Date().toISOString(),
           channel: 'weaver-oa',
+          stage,
           remote: `${req.socket.remoteAddress}:${req.socket.remotePort}`,
           method: req.method,
-          url: req.url,
-          headers: req.headers,
-          bodyRaw: raw,
-          bodyJson: body,
+          pathname,
+          headers: redactHeadersForLog(req.headers),
+          ...extra,
         });
+      };
 
+      const handleCallback = async (req, res, { raw, body, pathname }) => {
         const ok = (obj) => {
           res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
           res.end(JSON.stringify(obj));
@@ -196,6 +238,7 @@ function createWeaverOaChannel(coreConfig) {
 
         const route = resolveRouteBot(pathname);
         if (!route.found) {
+          logSanitizedRequest('rejected_route', req, pathname, { code: 404 });
           console.log(`[拒绝] 未注册的 OA 机器人回调路径: ${pathname}`);
           res.writeHead(404, { 'Content-Type': 'application/json; charset=utf-8' });
           res.end(JSON.stringify({ code: 404, msg: `unknown OA robot route: ${pathname}` }));
@@ -203,7 +246,16 @@ function createWeaverOaChannel(coreConfig) {
         }
         const botCfg = route.bot;
 
-        if (botCfg.callbackSecret && req.headers.secret !== botCfg.callbackSecret) {
+        if (!botCfg.callbackSecret) {
+          if (process.env.OA_ALLOW_INSECURE_NO_SECRET !== '1') {
+            logSanitizedRequest('rejected_missing_secret', req, pathname, { code: 401, agentId: botCfg.agentId || 'default' });
+            console.log(`[拒绝] 未配置回调 secret route=${pathname} agent=${botCfg.agentId || 'default'} from ${req.socket.remoteAddress}`);
+            res.writeHead(401, { 'Content-Type': 'application/json; charset=utf-8' });
+            res.end(JSON.stringify({ code: 401, msg: 'callback secret not configured' }));
+            return;
+          }
+        } else if (!timingSafeSecretEqual(req.headers.secret, botCfg.callbackSecret)) {
+          logSanitizedRequest('rejected_secret', req, pathname, { code: 401, agentId: botCfg.agentId || 'default' });
           console.log(`[拒绝] secret 不匹配 route=${pathname} agent=${botCfg.agentId || 'default'} from ${req.socket.remoteAddress}`);
           res.writeHead(401, { 'Content-Type': 'application/json; charset=utf-8' });
           res.end(JSON.stringify({ code: 401, msg: 'secret mismatch' }));
@@ -211,13 +263,86 @@ function createWeaverOaChannel(coreConfig) {
         }
 
         if (!body || typeof body !== 'object') {
+          logSanitizedRequest('empty_body', req, pathname, { agentId: botCfg.agentId || 'default' });
           ok({ code: 0, msg: 'ok' });
           return;
         }
 
         const inner = parseInner(body);
         const callbackRobotUid = extractRobotUid(raw, body);
-        if (callbackRobotUid) store.learnRobotUid(callbackRobotUid, botCfg.agentId);
+
+        // 校验回调路径绑定的机器人 UID 与回调载荷中的机器人身份一致性（§7.2）
+        if (botCfg.agentId && botCfg.uid && callbackRobotUid && String(botCfg.uid) !== String(callbackRobotUid)) {
+          logSanitizedRequest('rejected_uid_mismatch', req, pathname, {
+            agentId: botCfg.agentId,
+            expectedUid: botCfg.uid,
+            actualUid: callbackRobotUid,
+          });
+          console.log(`[拒绝] 回调路径与机器人身份不一致 route=${pathname} expectedUid=${botCfg.uid} actualUid=${callbackRobotUid}`);
+          ok({ code: 0, msg: 'ignored_uid_mismatch' });
+          return;
+        }
+
+        const callbackRobotName = String(body.robotName || body.robot_name || body['机器人名称'] || '').trim();
+        const callbackRobotToken = String(body.robotToken || '').trim();
+        let identitySynced = null;
+
+        if (callbackRobotUid || callbackRobotName || pathname) {
+          store.learnRobotIdentity({
+            agentId: botCfg.agentId,
+            robotUid: callbackRobotUid,
+            robotName: callbackRobotName,
+            routePath: pathname,
+          });
+        }
+
+        if (botCfg.agentId && coreConfig?.homeDir && (callbackRobotUid || callbackRobotName || callbackRobotToken || pathname)) {
+          const fp = `${callbackRobotUid}|${callbackRobotName}|${pathname}|${Boolean(callbackRobotToken)}`;
+          if (syncedIdentityCache.get(botCfg.agentId) !== fp) {
+            try {
+              const syncRes = syncLearnedChannelIdentity(coreConfig.homeDir, {
+                agentId: botCfg.agentId,
+                channel: 'weaver-oa',
+                uid: callbackRobotUid,
+                name: callbackRobotName,
+                webhookPath: pathname,
+                robotToken: callbackRobotToken,
+                reason: `auto-identify:${botCfg.agentId}`,
+              });
+              if (syncRes?.ok) {
+                syncedIdentityCache.set(botCfg.agentId, fp);
+                if (syncRes.uid && !botCfg.uid) botCfg.uid = syncRes.uid;
+                if (syncRes.name) botCfg.name = syncRes.name;
+                if (syncRes.changed) {
+                  identitySynced = {
+                    channel: 'weaver-oa',
+                    agentId: botCfg.agentId,
+                    uid: syncRes.uid || callbackRobotUid,
+                    name: syncRes.name || callbackRobotName,
+                    webhookPath: syncRes.webhookPath || pathname,
+                    connectionName: syncRes.connectionName || '',
+                    updatedFields: syncRes.updatedFields || [],
+                  };
+                  console.log(`[weaver-oa] 已自动同步机器人身份至配置 (${botCfg.agentId}): ${identitySynced.name || '-'} (${identitySynced.uid || '-'})`);
+                }
+              }
+            } catch (e) {
+              console.warn(`[weaver-oa] 自动同步机器人身份失败 (${botCfg.agentId}): ${e.message}`);
+            }
+          }
+        }
+        lastInboundAt = Date.now();
+
+        logSanitizedRequest('accepted', req, pathname, {
+          agentId: botCfg.agentId || 'default',
+          eventType: body['事件类型'] ?? null,
+          chatId: body['触发群组'] ? String(body['触发群组']) : (inner.scid ? String(inner.scid) : ''),
+          senderId: String(body['触发人'] || ''),
+          robotUid: callbackRobotUid || botCfg.uid || '',
+          robotName: String(body.robotName || botCfg.name || ''),
+          hasRobotToken: Boolean(body.robotToken),
+          bodyBytes: Buffer.byteLength(String(raw || ''), 'utf8'),
+        });
 
         const maybeTenant = body.tenantKey || body.tenant_key || inner.tenantKey || inner.tenant_key
           || req.headers['tenantkey'] || req.headers['x-tenant-key'] || '';
@@ -328,7 +453,15 @@ function createWeaverOaChannel(coreConfig) {
           replyMsgId: (ref && ref.id && ref.id !== '0') ? String(ref.id) : '',
           atUsers: (senderCid && senderId) ? [{ cid: senderCid, uid: senderId }] : [],
           dedupeSeed,
-          meta: { agentId: botCfg.agentId, robotToken, senderCid, senderId },
+          meta: {
+            agentId: botCfg.agentId,
+            robotToken,
+            senderCid,
+            senderId,
+            routePath: pathname,
+            sourceChannel: 'weaver-oa',
+            ...(identitySynced ? { identitySynced } : {}),
+          },
         });
       };
 
@@ -358,6 +491,7 @@ function createWeaverOaChannel(coreConfig) {
       });
     },
 
+    testAuth: client.testAuth,
     resolveReplyMsgId: client.resolveReplyMsgId,
     downloadImage: client.downloadImage,
     downloadFile: client.downloadFile,

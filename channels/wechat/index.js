@@ -1,7 +1,8 @@
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
-const { inferImageExt, sanitizeFileName, plainify, migrateLegacyDataFile } = require('../../core/src/utils');
+const { inferImageExt, sanitizeFileName, plainify, migrateLegacyDataFile, safeAtomicWriteFile } = require('../../core/src/utils');
+const { fetchWithTimeout, createKeyedSendQueue, readResponseBytesWithLimit } = require('../shared');
 
 const DEFAULT_BASE_URL = (process.env.WECHAT_BASE_URL || 'https://ilinkai.weixin.qq.com').replace(/\/+$/, '');
 const DEFAULT_CDN_BASE = (process.env.WECHAT_CDN_BASE || 'https://novac2c.cdn.weixin.qq.com/c2c').replace(/\/+$/, '');
@@ -77,8 +78,7 @@ function loadAuth(authFile) {
 }
 
 function saveAuth(authFile, data) {
-  fs.mkdirSync(path.dirname(authFile), { recursive: true });
-  fs.writeFileSync(authFile, JSON.stringify(data, null, 2), 'utf8');
+  safeAtomicWriteFile(authFile, JSON.stringify(data, null, 2));
 }
 
 // 解析单条 iLink 入站消息为统一结构
@@ -165,9 +165,11 @@ function parseIlinkMessage(rawMsg) {
 }
 
 // 终端扫码登录向导（node core/cli.js login wechat 或双击 channels/wechat/login.bat）
-async function login(coreConfig) {
+async function login(coreConfig, opts = {}) {
   const authFile = getAuthFilePath(coreConfig);
   const baseUrl = DEFAULT_BASE_URL;
+  const timeoutMs = Number(opts?.timeoutMs || 5 * 60 * 1000);
+  const deadline = timeoutMs > 0 ? Date.now() + timeoutMs : Infinity;
 
   let qrcodeTerminal = null;
   try { qrcodeTerminal = require('qrcode-terminal'); } catch { /* 未装依赖时降级打印链接 */ }
@@ -177,8 +179,10 @@ async function login(coreConfig) {
   console.log('==========================================');
 
   for (let attempt = 1; attempt <= 3; attempt++) {
+    if (opts?.signal?.aborted) throw new Error('微信扫码登录已取消。');
+    if (Date.now() > deadline) throw new Error('微信扫码登录超时，请重新发起登录。');
     console.log(`\n正在向 ${baseUrl} 申请登录二维码（第 ${attempt}/3 次）...`);
-    const qrRes = await fetch(`${baseUrl}/ilink/bot/get_bot_qrcode?bot_type=3`);
+    const qrRes = await fetchWithTimeout(`${baseUrl}/ilink/bot/get_bot_qrcode?bot_type=3`, { signal: opts?.signal }, 15000);
     const qrData = await qrRes.json();
     const qrcode = qrData?.qrcode;
     const qrContent = qrData?.qrcode_img_content || qrData?.qrcode_url;
@@ -196,10 +200,15 @@ async function login(coreConfig) {
 
     let lastStatus = '';
     while (true) {
+      if (opts?.signal?.aborted) throw new Error('微信扫码登录已取消。');
+      if (Date.now() > deadline) throw new Error('微信扫码登录超时，请重新发起登录。');
       await new Promise((r) => setTimeout(r, 2000));
-      const stRes = await fetch(
+      if (opts?.signal?.aborted) throw new Error('微信扫码登录已取消。');
+      if (Date.now() > deadline) throw new Error('微信扫码登录超时，请重新发起登录。');
+      const stRes = await fetchWithTimeout(
         `${baseUrl}/ilink/bot/get_qrcode_status?qrcode=${encodeURIComponent(qrcode)}`,
-        { headers: { 'iLink-App-ClientVersion': '1' } },
+        { headers: { 'iLink-App-ClientVersion': '1' }, signal: opts?.signal },
+        40000,
       );
       const stData = await stRes.json();
       const status = String(stData?.status || '');
@@ -254,7 +263,7 @@ function createWechatChannel(coreConfig) {
     if (!key || !tok || contextTokens[key] === tok) return;
     contextTokens[key] = tok;
     try {
-      fs.writeFileSync(contextTokensFile, JSON.stringify(contextTokens, null, 2), 'utf8');
+      safeAtomicWriteFile(contextTokensFile, JSON.stringify(contextTokens, null, 2));
     } catch (e) {
       console.error('[ERROR] 写微信 context_token 缓存失败:', e.message);
     }
@@ -262,8 +271,51 @@ function createWechatChannel(coreConfig) {
 
   let stopped = false;
   let activeAbort = null;
+  let backoffTimer = null;
+  let backoffWake = null;
   let updatesBuf = '';
-  let sendChain = Promise.resolve();
+  let agentManagerRef = null;
+  let pollState = auth ? 'ready' : 'unauthenticated';
+  let lastInboundAt = null;
+  let lastError = '';
+
+  function cancelBackoffSleep() {
+    if (backoffTimer) {
+      clearTimeout(backoffTimer);
+      backoffTimer = null;
+    }
+    if (backoffWake) {
+      const wake = backoffWake;
+      backoffWake = null;
+      wake();
+    }
+  }
+
+  function sleepAbortable(ms) {
+    if (stopped) return Promise.resolve();
+    return new Promise((resolve) => {
+      backoffWake = () => {
+        backoffTimer = null;
+        backoffWake = null;
+        resolve();
+      };
+      backoffTimer = setTimeout(() => {
+        backoffTimer = null;
+        const wake = backoffWake;
+        backoffWake = null;
+        if (wake) wake();
+      }, ms);
+    });
+  }
+
+  function resolveBoundAgentId() {
+    if (!agentManagerRef) return '';
+    const all = agentManagerRef.load().filter((a) => Boolean(a.channels?.wechat));
+    const exact = auth?.botId ? all.find((a) => String(a.channels.wechat.uid || '') === String(auth.botId)) : null;
+    if (exact) return exact.id;
+    return all.length === 1 ? all[0].id : '';
+  }
+  const sendQueue = createKeyedSendQueue();
 
   async function postIlink(endpoint, payload, signal) {
     if (!auth || !auth.botToken) {
@@ -271,12 +323,12 @@ function createWechatChannel(coreConfig) {
     }
     const baseUrl = (auth.baseUrl || DEFAULT_BASE_URL).replace(/\/+$/, '');
     const bodyStr = JSON.stringify(payload);
-    const res = await fetch(`${baseUrl}${endpoint}`, {
+    const res = await fetchWithTimeout(`${baseUrl}${endpoint}`, {
       method: 'POST',
       headers: buildIlinkHeaders(auth.botToken, Buffer.byteLength(bodyStr, 'utf8')),
       body: bodyStr,
       signal,
-    });
+    }, signal ? 55000 : 20000);
     const text = await res.text();
     let data;
     try { data = JSON.parse(text); } catch { data = { ret: -1, raw: text }; }
@@ -301,17 +353,25 @@ function createWechatChannel(coreConfig) {
       return { ok: false, fileId: item.fileId, name: item.name, error: '缺少 CDN 下载参数（encrypt_query_param / url）' };
     }
 
+    const limitBytes = isImage
+      ? (coreConfig.maxDownloadImageBytes || 20 * 1024 * 1024)
+      : (coreConfig.maxDownloadFileBytes > 0 ? coreConfig.maxDownloadFileBytes : 30 * 1024 * 1024);
+
     try {
-      const res = await fetch(downloadUrl);
+      const res = await fetchWithTimeout(downloadUrl, {}, 45000);
       if (!res.ok) {
         return { ok: false, fileId: item.fileId, name: item.name, error: `CDN HTTP ${res.status}` };
       }
-      const rawBuf = Buffer.from(await res.arrayBuffer());
+      const read = await readResponseBytesWithLimit(res, limitBytes, isImage ? '图片' : '文件');
+      if (!read.ok) {
+        return { ok: false, fileId: item.fileId, name: item.name, error: read.error };
+      }
+      const rawBuf = read.buf;
       if (!rawBuf.length) {
         return { ok: false, fileId: item.fileId, name: item.name, error: 'CDN 返回空文件流' };
       }
       const plainBuf = item.aesKey ? decryptAes128Ecb(rawBuf, item.aesKey) : rawBuf;
-      if (!isImage && coreConfig.maxDownloadFileBytes > 0 && plainBuf.length > coreConfig.maxDownloadFileBytes) {
+      if (!isImage && limitBytes > 0 && plainBuf.length > limitBytes) {
         return { ok: false, fileId: item.fileId, name: item.name, error: `文件超过大小上限（${(plainBuf.length / 1048576).toFixed(1)}MB）` };
       }
 
@@ -326,7 +386,7 @@ function createWechatChannel(coreConfig) {
         const cleanName = sanitizeFileName(item.name, item.ext);
         localPath = path.join(destDir, `wx_${safeId}_${cleanName}`);
       }
-      fs.writeFileSync(localPath, plainBuf);
+      safeAtomicWriteFile(localPath, plainBuf);
       return { ok: true, fileId: item.fileId, name: item.name, localPath, bytes: plainBuf.length, cached: false };
     } catch (e) {
       return { ok: false, fileId: item.fileId, name: item.name, error: e.message };
@@ -392,15 +452,21 @@ function createWechatChannel(coreConfig) {
     },
 
     async start(ctx) {
+      agentManagerRef = ctx.services?.agentManager || null;
       auth = loadAuth(authFile);
       if (!auth) {
-        console.warn('[wechat] 未检测到登录凭证，跳过长轮询启动。请先运行: node weaver/cli.js login wechat');
+        pollState = 'unauthenticated';
+        lastError = '尚未扫码登录微信 iLink';
+        console.warn('[wechat] 未检测到登录凭证，跳过长轮询启动。请先运行: node core/cli.js login wechat 或在桌面端扫码登录');
         return;
       }
 
       stopped = false;
+      pollState = 'polling';
+      lastError = '';
       ctx.addDisposable(() => {
         stopped = true;
+        cancelBackoffSleep();
         if (activeAbort) {
           try { activeAbort.abort(); } catch { /* 忽略 */ }
           activeAbort = null;
@@ -432,6 +498,8 @@ function createWechatChannel(coreConfig) {
             }
 
             backoffMs = 2000;
+            pollState = 'polling';
+            lastError = '';
             if (typeof data?.get_updates_buf === 'string' && data.get_updates_buf) {
               updatesBuf = data.get_updates_buf;
             }
@@ -451,6 +519,8 @@ function createWechatChannel(coreConfig) {
                 rememberContextToken(parsed.fromUserId, parsed.contextToken);
               }
 
+              lastInboundAt = Date.now();
+              const boundAgentId = resolveBoundAgentId();
               await ctx.onMessage({
                 channel: 'wechat',
                 channelName: '微信',
@@ -460,11 +530,14 @@ function createWechatChannel(coreConfig) {
                 senderName: parsed.fromUserId,
                 text: parsed.text,
                 mentioned: true,
+                agentId: boundAgentId,
+                botId: auth.botId || '',
+                botName: '微信机器人',
                 images: parsed.images,
                 files: parsed.files,
                 ref: parsed.ref,
                 dedupeSeed: parsed.msgId || parsed.text,
-                meta: { contextToken: parsed.contextToken },
+                meta: { contextToken: parsed.contextToken, sourceInstance: `wechat:${auth.botId || 'default'}`, agentId: boundAgentId },
               });
             }
           } catch (e) {
@@ -472,8 +545,10 @@ function createWechatChannel(coreConfig) {
             activeAbort = null;
             if (stopped) break;
             if (e.name === 'AbortError') continue; // 长轮询超时正常续连
+            pollState = 'backing_off';
+            lastError = e.message || String(e);
             console.log(`[wechat] 长轮询异常（${backoffMs / 1000}s 后重试）: ${e.message}`);
-            await new Promise((r) => setTimeout(r, backoffMs));
+            await sleepAbortable(backoffMs);
             backoffMs = Math.min(30000, backoffMs * 2);
           }
         }
@@ -487,9 +562,7 @@ function createWechatChannel(coreConfig) {
     async sendMessage({ chatId, text, meta = {} }) {
       const target = String(chatId || '').trim();
       if (!target) throw new Error('微信发送消息缺少目标 chatId (to_user_id)');
-      const run = sendChain.then(() => sendTextRaw(target, text, meta.contextToken));
-      sendChain = run.catch(() => {});
-      const data = await run;
+      const data = await sendQueue.enqueue(target, () => sendTextRaw(target, text, meta.contextToken));
       return { data, usedGroupToken: true };
     },
 
@@ -503,10 +576,25 @@ function createWechatChannel(coreConfig) {
 
     async stop() {
       stopped = true;
+      pollState = 'stopped';
+      cancelBackoffSleep();
       if (activeAbort) {
         try { activeAbort.abort(); } catch {}
         activeAbort = null;
       }
+    },
+
+    getStatus() {
+      return {
+        state: pollState,
+        authenticated: Boolean(auth && auth.botToken),
+        lastInboundAt,
+        lastError,
+        details: {
+          botId: auth?.botId || '',
+          authFile,
+        },
+      };
     },
   };
 }

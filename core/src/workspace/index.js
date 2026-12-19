@@ -2,6 +2,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const {
   isFixedBranch,
+  assertSafeGitRef,
   execGit,
   sanitizeSegment,
   todayYYMMDD,
@@ -297,12 +298,24 @@ function createWorkspaceManager({ config, groupManager, agentManager, taskRegist
     const resolved = resolveRepo(repoSelector, agentId);
     if (!resolved.ok) return resolved;
     const { repo } = resolved;
+    if (String(baseBranch || '').trim()) {
+      const baseChk = assertSafeGitRef(baseBranch, 'baseBranch');
+      if (!baseChk.ok) return baseChk;
+    }
+    if (String(branch || '').trim()) {
+      const branchChk = assertSafeGitRef(branch, 'branch');
+      if (!branchChk.ok) return branchChk;
+    }
     const effectiveBase = String(baseBranch || repo.baseBranch || defaultBaseBranch).trim();
     const extraProtected = [effectiveBase, ...(repo.testBranches || [])];
 
     const cleanExisting = String(existingBranch || '').trim().replace(/^refs\/heads\//, '').replace(/^origin\//, '');
-    if (cleanExisting && isFixedBranch(cleanExisting, extraProtected)) {
-      return { ok: false, error: `禁止检出固定分支进行开发: ${cleanExisting}` };
+    if (cleanExisting) {
+      const existChk = assertSafeGitRef(cleanExisting, 'existingBranch');
+      if (!existChk.ok) return existChk;
+      if (isFixedBranch(cleanExisting, extraProtected)) {
+        return { ok: false, error: `禁止检出固定分支进行开发: ${cleanExisting}` };
+      }
     }
 
     const { task, created } = taskRegistry.createOrAttach({
@@ -437,7 +450,17 @@ function createWorkspaceManager({ config, groupManager, agentManager, taskRegist
         return { finalBranch, startPoint, fetchWarning, mainRepoReleasedTo, syncWarning };
       }, { ttlMs: 5 * 60 * 1000, waitMs, signal });
     } catch (e) {
+      if (created && !fs.existsSync(wtPath)) {
+        taskRegistry.update(task.id, { status: 'abandoned' });
+      }
       return { ok: false, error: e.message, taskId: task.id, repo: repo.name };
+    }
+
+    if (!lockRes.ok) {
+      if (created && !fs.existsSync(wtPath)) {
+        taskRegistry.update(task.id, { status: 'abandoned' });
+      }
+      return { ok: false, error: 'lock_failed', lockError: lockRes.lockError, taskId: task.id, repo: repo.name };
     }
 
     if (!lockRes.ok) {
@@ -488,6 +511,11 @@ function createWorkspaceManager({ config, groupManager, agentManager, taskRegist
     const resolved = resolveRepo(repoSelector, agentId);
     if (!resolved.ok) return resolved;
     const { repo } = resolved;
+
+    if (String(branch || '').trim()) {
+      const brChk = assertSafeGitRef(branch, 'branch');
+      if (!brChk.ok) return brChk;
+    }
 
     let actualBranch = branch;
     if (!actualBranch) {
@@ -617,7 +645,13 @@ function createWorkspaceManager({ config, groupManager, agentManager, taskRegist
     const allowedTargets = Array.isArray(repo.testBranches) && repo.testBranches.length
       ? repo.testBranches
       : defaultTestBranches;
+    if (String(targetBranch || '').trim()) {
+      const targetChk = assertSafeGitRef(targetBranch, 'targetBranch');
+      if (!targetChk.ok) return targetChk;
+    }
     const target = String(targetBranch || allowedTargets[0] || 'test').trim();
+    const resolvedTargetChk = assertSafeGitRef(target, 'targetBranch');
+    if (!resolvedTargetChk.ok) return resolvedTargetChk;
     if (!allowedTargets.includes(target)) {
       return { ok: false, error: `只允许托管合入 ${allowedTargets.join(' 或 ')}，禁止自动合入 ${target}（生产上线必须人工批准）` };
     }
@@ -626,6 +660,8 @@ function createWorkspaceManager({ config, groupManager, agentManager, taskRegist
     const wtPath = typeof wtInfo === 'string' ? wtInfo : (wtInfo?.path || '');
     const sourceBranch = String(branch || (typeof wtInfo === 'object' ? wtInfo.branch : '') || task?.branch || '').trim();
     if (!sourceBranch) return { ok: false, error: '无法确定待合并的任务分支（请传 --branch 或先 wt open）' };
+    const srcChk = assertSafeGitRef(sourceBranch, 'branch');
+    if (!srcChk.ok) return srcChk;
     if (isFixedBranch(sourceBranch, [repo.baseBranch, ...allowedTargets])) {
       return { ok: false, error: `禁止将固定分支 ${sourceBranch} 合入 ${target}` };
     }
@@ -776,6 +812,10 @@ function createWorkspaceManager({ config, groupManager, agentManager, taskRegist
   async function close({ taskId = '', status = 'done', removeWorktree = false, force = false } = {}) {
     const task = taskRegistry.get(taskId);
     if (!task) return { ok: false, error: `未找到任务: ${taskId}` };
+    const activeMerge = lockManager.list().find((l) => l.name.startsWith('merge:') && l.owner === task.id);
+    if (activeMerge && !force) {
+      return { ok: false, error: `任务 ${task.id} 正在执行合入（${activeMerge.name}），请等待合入完成后再关闭（或传 --force）` };
+    }
     const finalStatus = status === 'abandoned' ? 'abandoned' : 'done';
     taskRegistry.update(task.id, { status: finalStatus });
     lockManager.releaseAllByOwner(task.id);

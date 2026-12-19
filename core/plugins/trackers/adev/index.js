@@ -1,7 +1,7 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { extractJson, quoteShellArg, spawnCapture } = require('../../../src/utils');
+const { extractJson, spawnCapture } = require('../../../src/utils');
 
 const KIND_TO_CMD = {
   bug: 'bugs',
@@ -81,14 +81,13 @@ function addDaysLocal(base, days) {
 }
 
 async function runAdev(args, timeoutMs = 30000) {
-  const cmd = ['adev', ...args].join(' ');
-  const res = await spawnCapture(cmd, [], {
-    shell: true,
+  const res = await spawnCapture('adev', args, {
+    shell: false,
     timeoutMs,
     label: `adev ${args[0] || ''}`.trim(),
   });
   if (res.timedOut) {
-    return { ok: false, error: `adev 命令超时: ${cmd}`, stdout: res.stdout, stderr: res.stderr };
+    return { ok: false, error: `adev 命令超时: adev ${args[0] || ''}`.trim(), stdout: res.stdout, stderr: res.stderr };
   }
   const trimmed = res.stdout.trim();
   let json = null;
@@ -129,10 +128,10 @@ function createAdevTracker(coreConfig) {
     const sub = KIND_TO_CMD[String(filter.kind || 'bug').toLowerCase()] || 'bugs';
     const args = [sub, 'list', '--json'];
     if (filter.mine) args.push('--mine');
-    if (filter.project) args.push('--project', quoteShellArg(filter.project));
-    if (filter.status) args.push('--status', quoteShellArg(filter.status));
-    if (filter.assignee) args.push('--assignee', quoteShellArg(filter.assignee));
-    if (filter.keyword) args.push('--keyword', quoteShellArg(filter.keyword));
+    if (filter.project) args.push('--project', String(filter.project));
+    if (filter.status) args.push('--status', String(filter.status));
+    if (filter.assignee) args.push('--assignee', String(filter.assignee));
+    if (filter.keyword) args.push('--keyword', String(filter.keyword));
     if (filter.size) args.push('--size', String(Number(filter.size) || 20));
     const r = await runAdev(args);
     if (!r.ok) return r;
@@ -142,10 +141,11 @@ function createAdevTracker(coreConfig) {
   async function showItem(idOrCode, opts = {}) {
     const id = String(idOrCode || '').trim();
     if (!id) return { ok: false, error: '缺少任务或缺陷编号' };
+    if (id.startsWith('-')) return { ok: false, error: '非法的任务或缺陷编号' };
     const sub = inferKindFromId(id, opts.kind);
-    const args = [sub, 'show', quoteShellArg(id), '--json'];
+    const args = [sub, 'show', id, '--json'];
     if (opts.downloadImages !== false && coreConfig.imageDir) {
-      args.push('--images-dir', quoteShellArg(coreConfig.imageDir));
+      args.push('--images-dir', String(coreConfig.imageDir));
     }
     const r = await runAdev(args, 45000);
     if (!r.ok) return r;
@@ -156,11 +156,12 @@ function createAdevTracker(coreConfig) {
     const id = String(idOrCode || '').trim();
     const text = String(content || '').trim();
     if (!id || !text) return { ok: false, error: '缺少编号或评论内容' };
+    if (id.startsWith('-')) return { ok: false, error: '非法的任务或缺陷编号' };
     const sub = inferKindFromId(id, opts.kind);
     if (sub !== 'bugs') {
       return { ok: false, error: `adev CLI 当前仅支持对 bugs 发表评论（目标类型: ${sub}）` };
     }
-    return runAdev(['bugs', 'comment', quoteShellArg(id), '--content', quoteShellArg(text)]);
+    return runAdev(['bugs', 'comment', id, '--content', text]);
   }
 
   // 产品助手把明确需求派发到敏捷系统：直接创建「通用任务」(generic-tasks)，不创建需求/开发任务
