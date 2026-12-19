@@ -18,19 +18,23 @@
     "dist:win": "npm run build:renderer && npm run build:stage && electron-builder --win nsis --publish never && node scripts/verify-package.js --require-unpacked",
     "typecheck": "tsc --noEmit",
     "start": "node scripts/launch-electron.js",
-    "test": "node --test --test-concurrency=1 \"main/*.test.js\""
+    "test": "node --test --test-concurrency=1 \"main/*.test.js\"",
+    "test:ui": "vitest run"
   },
   "devDependencies": {
+    "@testing-library/react": "^16.3.3",
     "@types/react": "^18.3.18",
     "@types/react-dom": "^18.3.5",
     "@vitejs/plugin-react": "^4.3.4",
     "electron": "^33.3.1",
     "electron-builder": "^26.18.0",
+    "jsdom": "^29.1.1",
     "lucide-react": "^0.469.0",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
     "typescript": "^5.7.3",
-    "vite": "^6.0.7"
+    "vite": "^6.0.7",
+    "vitest": "^4.1.12"
   },
   "build": {
     "appId": "com.chatdevagent.desktop",

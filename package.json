@@ -10,6 +10,7 @@
     "test": "node scripts/run-tests.js",
     "test:core": "node scripts/run-tests.js core",
     "test:desktop": "node scripts/run-tests.js desktop",
+    "test:ui": "npm --prefix desktop run test:ui",
     "typecheck": "npm --prefix desktop run typecheck",
     "build:prompts": "node ai/souls/build-prompts.js",
     "build:renderer": "npm --prefix desktop run build:renderer",

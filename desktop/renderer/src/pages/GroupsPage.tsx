@@ -20,7 +20,7 @@ import type {
   SupervisorState,
 } from '../types/desktop';
 import { platforms, PLATFORM_LABELS } from '../platforms';
-import { ActionMenu, IconButton, ChipToggle, SegmentedControl, useEscapeKey } from '../components/Controls';
+import { ActionMenu, IconButton, ChipToggle, Modal, SegmentedControl } from '../components/Controls';
 
 function parseUidList(raw: string): string[] {
   return raw.split(/[,，]/).map((s) => s.trim()).filter(Boolean);
@@ -132,11 +132,6 @@ export function GroupsPage({ config, runtime, onNavigate, onConfigUpdated }: Gro
 
   const [saving, setSaving] = useState(false);
   const [modalError, setModalError] = useState('');
-
-  useEscapeKey(Boolean(editingGroup) && !saving, () => setEditingGroup(null));
-  useEscapeKey(Boolean(resetTarget) && !saving, () => setResetTarget(null));
-  useEscapeKey(Boolean(sendTarget) && !saving, () => setSendTarget(null));
-  useEscapeKey(Boolean(deleteTarget) && !saving, () => setDeleteTarget(null));
 
   useEffect(() => {
     void window.chatDevDesktop.getLiveGroups()
@@ -545,13 +540,15 @@ export function GroupsPage({ config, runtime, onNavigate, onConfigUpdated }: Gro
       </div>
 
       {/* 群编辑弹窗 */}
-      {editingGroup && (
-        <div className="modal-backdrop">
-          <div className="modal-panel wide" role="dialog" aria-modal="true" aria-label={editingGroup.isNew ? '新增群聊规则' : `编辑群：${editingGroup.name || editingGroup.chatId}`}>
-            <div className="card-header">
-              <h3 className="card-title">{editingGroup.isNew ? '新增群聊规则' : `编辑群：${editingGroup.name || editingGroup.chatId}`}</h3>
-              <IconButton icon={X} label="关闭" onClick={() => setEditingGroup(null)} />
-            </div>
+      <Modal
+        open={Boolean(editingGroup)}
+        onClose={() => setEditingGroup(null)}
+        closeDisabled={saving}
+        panelClassName="wide"
+        title={editingGroup?.isNew ? '新增群聊规则' : `编辑群：${editingGroup?.name || editingGroup?.chatId || ''}`}
+      >
+        {editingGroup && (
+          <>
             <div className="modal-body stack">
               {modalError && (
                 <div className="alert danger" role="alert" style={{ padding: '10px 12px' }}>
@@ -951,17 +948,20 @@ export function GroupsPage({ config, runtime, onNavigate, onConfigUpdated }: Gro
                 <Save size={14} /> 保存群配置
               </button>
             </div>
-          </div>
-        </div>
-      )}
+          </>
+        )}
+      </Modal>
 
       {/* 重置本群会话二次确认弹窗 */}
-      {resetTarget && (
-        <div className="modal-backdrop">
-          <div className="modal-panel" role="dialog" aria-modal="true" aria-label={`重置群会话：${resetTarget.name || resetTarget.chatId}`}>
-            <div className="card-header">
-              <h3 className="card-title"><RotateCcw size={15} /> 重置群会话：{resetTarget.name || resetTarget.chatId}</h3>
-            </div>
+      <Modal
+        open={Boolean(resetTarget)}
+        onClose={() => setResetTarget(null)}
+        closeDisabled={saving}
+        showCloseButton={false}
+        title={<><RotateCcw size={15} /> 重置群会话：{resetTarget?.name || resetTarget?.chatId || ''}</>}
+      >
+        {resetTarget && (
+          <>
             <div className="modal-body stack-sm">
               <div>清空本群会话绑定后，下一条消息将开启全新 AI 对话上下文，不会删除群聊历史记录或配置。</div>
               <div className="field">
@@ -980,18 +980,19 @@ export function GroupsPage({ config, runtime, onNavigate, onConfigUpdated }: Gro
                 确认重置会话
               </button>
             </div>
-          </div>
-        </div>
-      )}
+          </>
+        )}
+      </Modal>
 
       {/* 手工验证发信弹窗 */}
-      {sendTarget && (
-        <div className="modal-backdrop">
-          <div className="modal-panel" role="dialog" aria-modal="true" aria-label="手工发送单条验证消息">
-            <div className="card-header">
-              <h3 className="card-title"><Send size={15} /> 手工发送单条验证消息</h3>
-              <IconButton icon={X} label="关闭" onClick={() => setSendTarget(null)} />
-            </div>
+      <Modal
+        open={Boolean(sendTarget)}
+        onClose={() => setSendTarget(null)}
+        closeDisabled={saving}
+        title={<><Send size={15} /> 手工发送单条验证消息</>}
+      >
+        {sendTarget && (
+          <>
             <div className="modal-body stack">
               <div className="alert warn" style={{ padding: '9px 12px' }}>
                 <div className="alert-title"><AlertTriangle size={14} /> 此操作将直接向真实聊天群发送一条消息</div>
@@ -1025,17 +1026,20 @@ export function GroupsPage({ config, runtime, onNavigate, onConfigUpdated }: Gro
                 <Send size={13} /> {saving ? '发送中...' : '确认发送验证消息'}
               </button>
             </div>
-          </div>
-        </div>
-      )}
+          </>
+        )}
+      </Modal>
 
       {/* 删除群规则二次确认 */}
-      {deleteTarget && (
-        <div className="modal-backdrop">
-          <div className="modal-panel" role="dialog" aria-modal="true" aria-label="确认移除群聊规则">
-            <div className="card-header">
-              <h3 className="card-title">确认移除群聊规则</h3>
-            </div>
+      <Modal
+        open={Boolean(deleteTarget)}
+        onClose={() => setDeleteTarget(null)}
+        closeDisabled={saving}
+        showCloseButton={false}
+        title="确认移除群聊规则"
+      >
+        {deleteTarget && (
+          <>
             <div className="modal-body stack-sm">
               <div>确定要从本机配置移除 <strong>{deleteTarget.label}</strong> 吗？</div>
               <div className="muted" style={{ fontSize: 12 }}>仅修改本机 groups.json 并自动备份，绝不会删除实际聊天群。</div>
@@ -1044,9 +1048,9 @@ export function GroupsPage({ config, runtime, onNavigate, onConfigUpdated }: Gro
               <button className="btn" disabled={saving} onClick={() => setDeleteTarget(null)}>取消</button>
               <button className="btn btn-danger" disabled={saving} onClick={() => void handleConfirmDelete()}>确认移除</button>
             </div>
-          </div>
-        </div>
-      )}
+          </>
+        )}
+      </Modal>
     </div>
   );
 }

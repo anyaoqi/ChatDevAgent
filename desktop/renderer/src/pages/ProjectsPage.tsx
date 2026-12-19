@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useState } from 'react';
 import {
   FolderGit2,
   FolderOpen,
@@ -8,7 +8,6 @@ import {
   Save,
   Trash2,
   Users,
-  X,
 } from 'lucide-react';
 import type {
   BackupManifest,
@@ -16,7 +15,7 @@ import type {
   ProjectView,
   SupervisorState,
 } from '../types/desktop';
-import { ChipToggle, CopyButton, IconButton, useEscapeKey, useModalFocusTrap } from '../components/Controls';
+import { ChipToggle, CopyButton, IconButton, Modal } from '../components/Controls';
 
 interface ProjectsPageProps {
   config: ConfigurationSnapshot;
@@ -43,13 +42,7 @@ export function ProjectsPage({ config, onConfigUpdated }: ProjectsPageProps) {
   } | null>(null);
 
   const [deleteTarget, setDeleteTarget] = useState<ProjectView | null>(null);
-  const editModalRef = useRef<HTMLDivElement>(null);
-  const deleteModalRef = useRef<HTMLDivElement>(null);
-
-  useEscapeKey(Boolean(editingProject) && !saving, () => setEditingProject(null));
-  useEscapeKey(Boolean(deleteTarget) && !saving, () => setDeleteTarget(null));
-  useModalFocusTrap(Boolean(editingProject), editModalRef);
-  useModalFocusTrap(Boolean(deleteTarget), deleteModalRef);
+  const [showAllTestBranches, setShowAllTestBranches] = useState(false);
 
   const linkedGroupsFor = (projectKey: string) =>
     config.groups.filter((g) => g.projectKeys.includes(projectKey));
@@ -57,6 +50,7 @@ export function ProjectsPage({ config, onConfigUpdated }: ProjectsPageProps) {
   function openProjectEditor(p?: ProjectView) {
     setFeedback(null);
     setModalError('');
+    setShowAllTestBranches(false);
     if (!p) {
       setEditingProject({
         isNew: true,
@@ -302,24 +296,22 @@ export function ProjectsPage({ config, onConfigUpdated }: ProjectsPageProps) {
       )}
 
       {/* 项目与仓库编辑弹窗 */}
-      {editingProject && (
-        <div className="modal-backdrop" onClick={() => !saving && setEditingProject(null)}>
-          <div
-            ref={editModalRef}
-            className="modal-panel project-modal"
-            role="dialog"
-            aria-modal="true"
-            aria-label={editingProject.isNew ? '新增业务项目' : `编辑业务项目：${editingProject.key}`}
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="card-header">
-              <h3 className="card-title">
-                <FolderGit2 size={16} style={{ color: 'var(--accent-signal)' }} />
-                {editingProject.isNew ? '新增业务项目' : '编辑业务项目'}
-                {!editingProject.isNew && <span className="pill info mono">{editingProject.key}</span>}
-              </h3>
-              <IconButton icon={X} label="关闭" disabled={saving} onClick={() => setEditingProject(null)} />
-            </div>
+      <Modal
+        open={Boolean(editingProject)}
+        onClose={() => setEditingProject(null)}
+        closeDisabled={saving}
+        closeOnBackdrop
+        panelClassName="project-modal"
+        title={
+          <>
+            <FolderGit2 size={16} style={{ color: 'var(--accent-signal)' }} />
+            {editingProject?.isNew ? '新增业务项目' : '编辑业务项目'}
+            {editingProject && !editingProject.isNew && <span className="pill info mono">{editingProject.key}</span>}
+          </>
+        }
+      >
+        {editingProject && (
+          <>
             <div className="modal-body stack">
               {modalError && (
                 <div className="alert danger" style={{ padding: '10px 12px' }}>
@@ -371,22 +363,42 @@ export function ProjectsPage({ config, onConfigUpdated }: ProjectsPageProps) {
                     <div className="field">
                       <label>测试合入分支</label>
                       <div className="row-wrap">
-                        {editingProject.availableBranches.slice(0, 8).map((b) => {
-                          const sel = editingProject.testBranches.includes(b);
+                        {(() => {
+                          const all = editingProject.availableBranches;
+                          const visible = showAllTestBranches
+                            ? all
+                            : all.filter((b, i) => i < 8 || editingProject.testBranches.includes(b));
+                          const hiddenCount = all.length - visible.length;
                           return (
-                            <ChipToggle
-                              key={b}
-                              selected={sel}
-                              label={b}
-                              onClick={() => setEditingProject({
-                                ...editingProject,
-                                testBranches: sel
-                                  ? editingProject.testBranches.filter((x) => x !== b)
-                                  : [...editingProject.testBranches, b],
+                            <>
+                              {visible.map((b) => {
+                                const sel = editingProject.testBranches.includes(b);
+                                return (
+                                  <ChipToggle
+                                    key={b}
+                                    selected={sel}
+                                    label={b}
+                                    onClick={() => setEditingProject({
+                                      ...editingProject,
+                                      testBranches: sel
+                                        ? editingProject.testBranches.filter((x) => x !== b)
+                                        : [...editingProject.testBranches, b],
+                                    })}
+                                  />
+                                );
                               })}
-                            />
+                              {all.length > 8 && (
+                                <button
+                                  type="button"
+                                  className="btn btn-ghost btn-xs"
+                                  onClick={() => setShowAllTestBranches((v) => !v)}
+                                >
+                                  {showAllTestBranches ? '收起' : `展开全部 ${all.length} 个分支${hiddenCount > 0 ? `（含其余 ${hiddenCount} 个）` : ''}`}
+                                </button>
+                              )}
+                            </>
                           );
-                        })}
+                        })()}
                       </div>
                     </div>
                   </div>
@@ -474,17 +486,21 @@ export function ProjectsPage({ config, onConfigUpdated }: ProjectsPageProps) {
                 </button>
               </div>
             </div>
-          </div>
-        </div>
-      )}
+          </>
+        )}
+      </Modal>
 
       {/* 删除项目二次确认（带关联群聊影响提醒） */}
-      {deleteTarget && (
-        <div className="modal-backdrop" onClick={() => !saving && setDeleteTarget(null)}>
-          <div ref={deleteModalRef} className="modal-panel" role="dialog" aria-modal="true" aria-label="确认移除业务项目" onClick={(e) => e.stopPropagation()}>
-            <div className="card-header">
-              <h3 className="card-title">确认移除业务项目</h3>
-            </div>
+      <Modal
+        open={Boolean(deleteTarget)}
+        onClose={() => setDeleteTarget(null)}
+        closeDisabled={saving}
+        closeOnBackdrop
+        showCloseButton={false}
+        title="确认移除业务项目"
+      >
+        {deleteTarget && (
+          <>
             <div className="modal-body stack-sm">
               <div>确定要从本机配置移除项目 <strong>{deleteTarget.name} ({deleteTarget.key})</strong> 吗？</div>
               {deleteLinkedGroups.length > 0 && (
@@ -500,9 +516,9 @@ export function ProjectsPage({ config, onConfigUpdated }: ProjectsPageProps) {
               <button className="btn" disabled={saving} onClick={() => setDeleteTarget(null)}>取消</button>
               <button className="btn btn-danger" disabled={saving} onClick={() => void handleConfirmDelete()}>确认移除</button>
             </div>
-          </div>
-        </div>
-      )}
+          </>
+        )}
+      </Modal>
     </div>
   );
 }

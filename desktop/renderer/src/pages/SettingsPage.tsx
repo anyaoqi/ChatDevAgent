@@ -238,20 +238,20 @@ export function SettingsPage({
   const prevPendingRestartRef = useRef(Boolean(runtime.pendingRestart));
 
   useEffect(() => {
-    if (legacyFocusSeq > 0) {
-      setLegacyExpanded(true);
-      window.setTimeout(() => {
-        legacyDetailsRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-      }, 60);
-    }
+    if (legacyFocusSeq <= 0) return;
+    setLegacyExpanded(true);
+    const timer = window.setTimeout(() => {
+      legacyDetailsRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }, 60);
+    return () => window.clearTimeout(timer);
   }, [legacyFocusSeq]);
 
   useEffect(() => {
-    if (templateFocusSeq > 0) {
-      window.setTimeout(() => {
-        templateSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-      }, 60);
-    }
+    if (templateFocusSeq <= 0) return;
+    const timer = window.setTimeout(() => {
+      templateSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }, 60);
+    return () => window.clearTimeout(timer);
   }, [templateFocusSeq]);
 
   useEffect(() => {

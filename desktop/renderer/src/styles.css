@@ -3692,24 +3692,3 @@ select option {
     display: none;
   }
 }
-
-@media (max-width: 780px) {
-  .project-repo-row {
-    grid-template-columns: minmax(0, 1fr) auto;
-  }
-  .project-repo-row .project-repo-path-cell {
-    grid-column: 1 / -1;
-  }
-}
-
-@media (max-width: 680px) {
-  .project-edit-repo-head {
-    display: none;
-  }
-  .project-edit-repo-row {
-    grid-template-columns: minmax(0, 1fr) auto;
-  }
-  .project-edit-repo-row .project-repo-path {
-    grid-column: 1 / -1;
-  }
-}

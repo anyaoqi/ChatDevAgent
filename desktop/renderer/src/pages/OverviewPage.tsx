@@ -39,7 +39,7 @@ import {
   PLATFORM_LABELS,
   type PlatformId,
 } from '../platforms';
-import { IconButton, SegmentedControl, CopyButton, useEscapeKey, useModalFocusTrap } from '../components/Controls';
+import { IconButton, Modal, SegmentedControl, CopyButton, useEscapeKey, useModalFocusTrap } from '../components/Controls';
 import { BridgeTopology } from '../components/BridgeTopology';
 import { ConnectionTestModal, type ConnectionTestTarget } from '../components/ConnectionTestModal';
 import type { ConfigIssue } from '../types/desktop';
@@ -125,8 +125,6 @@ export function OverviewPage({
   const logListRef = useRef<HTMLDivElement>(null);
   const traceDrawerRef = useRef<HTMLDivElement>(null);
 
-  useEscapeKey(confirmGcOpen && !gcLoading, () => setConfirmGcOpen(false));
-  useEscapeKey(Boolean(confirmLock), () => setConfirmLock(null));
   useEscapeKey(Boolean(selectedTrace), () => setSelectedTrace(null));
   useModalFocusTrap(Boolean(selectedTrace), traceDrawerRef);
 
@@ -875,12 +873,15 @@ export function OverviewPage({
       </div>
 
       {/* Worktree GC 二次确认弹窗 */}
-      {confirmGcOpen && gcPreview && (
-        <div className="modal-backdrop">
-          <div className="modal-panel" role="dialog" aria-modal="true" aria-label="二次确认：安全回收闲置 Worktree">
-            <div className="card-header">
-              <h3 className="card-title">二次确认：安全回收闲置 Worktree</h3>
-            </div>
+      <Modal
+        open={Boolean(confirmGcOpen && gcPreview)}
+        onClose={() => setConfirmGcOpen(false)}
+        closeDisabled={gcLoading}
+        showCloseButton={false}
+        title="二次确认：安全回收闲置 Worktree"
+      >
+        {gcPreview && (
+          <>
             <div className="modal-body stack-sm">
               <div>
                 即将清理 <strong>{gcPreview.removed?.length ?? 0}</strong> 个满足「工作区干净 + 已推送远端」条件的闲置目录，并清除 <strong>{gcPreview.pruned?.length ?? 0}</strong> 条幽灵记录。
@@ -895,17 +896,19 @@ export function OverviewPage({
                 {gcLoading ? '正在清理...' : '确认执行安全清理'}
               </button>
             </div>
-          </div>
-        </div>
-      )}
+          </>
+        )}
+      </Modal>
 
       {/* 释放残留锁二次确认弹窗 */}
-      {confirmLock && (
-        <div className="modal-backdrop">
-          <div className="modal-panel" role="dialog" aria-modal="true" aria-label="二次确认：强制释放残留锁">
-            <div className="card-header">
-              <h3 className="card-title">二次确认：强制释放残留锁</h3>
-            </div>
+      <Modal
+        open={Boolean(confirmLock)}
+        onClose={() => setConfirmLock(null)}
+        showCloseButton={false}
+        title="二次确认：强制释放残留锁"
+      >
+        {confirmLock && (
+          <>
             <div className="modal-body stack-sm">
               <div>
                 确定要释放锁 <span className="mono"><strong>{confirmLock.name}</strong></span> · 原持有人 <span className="mono">{confirmLock.owner}</span> 吗？
@@ -920,9 +923,9 @@ export function OverviewPage({
                 确认释放锁
               </button>
             </div>
-          </div>
-        </div>
-      )}
+          </>
+        )}
+      </Modal>
 
       {/* M3 事件阶段诊断右侧滑出检视抽屉（接收→绑定匹配→群权限→排队→调用→后台等待→回推） */}
       {selectedTrace && (

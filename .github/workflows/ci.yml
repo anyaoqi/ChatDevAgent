@@ -37,5 +37,8 @@ jobs:
       - name: Build desktop renderer
         run: npm run build:renderer
 
+      - name: Run desktop UI tests
+        run: npm run test:ui
+
       - name: Run full test suite
         run: npm test

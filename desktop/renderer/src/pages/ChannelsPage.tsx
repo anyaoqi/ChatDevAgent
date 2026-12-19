@@ -1,5 +1,4 @@
 import { CallbackInfo, OaRobotFields } from '../components/OaRobotFields';
-import { X } from 'lucide-react';
 
 import type { OaRobotSecurityConfig } from '../types/desktop';
 import { useCallback, useEffect, useRef, useState } from 'react';
@@ -24,7 +23,7 @@ import type {
   QrMatrix,
   SupervisorState,
 } from '../types/desktop';
-import { IconButton, CopyButton, SegmentedControl, ToggleSwitch, useEscapeKey, useModalFocusTrap } from '../components/Controls';
+import { CopyButton, Modal, SegmentedControl, ToggleSwitch } from '../components/Controls';
 
 import { platforms, resolveLocalBotDisplay, resolveOaCallbackUrl, toolNames, PLATFORM_LABELS, type PlatformId } from '../platforms';
 
@@ -948,7 +947,6 @@ export function ChannelsPage({
 
 function RobotEditor({robot,config,discovered,url,close,onConfigUpdated}:
   Pick<ChannelsPageProps,'config'|'discovered'|'onConfigUpdated'> & {robot:ConnectionView;url:string;close:()=>void}) {
-  const panelRef = useRef<HTMLDivElement>(null);
   const oa = robot.channelBindings['weaver-oa'];
   const effectiveHasWebhookToken = Boolean(oa.hasWebhookToken);
   const effectiveHasSignSecret = Boolean(oa.hasSignSecret);
@@ -991,7 +989,7 @@ function RobotEditor({robot,config,discovered,url,close,onConfigUpdated}:
     finally { setBusy(false); }
   }
   return (
-    <RobotEditorFrame busy={busy} close={close} panelRef={panelRef} title={`编辑机器人 · ${oa.name || robot.name}`}>
+    <RobotEditorFrame busy={busy} close={close} title={`编辑机器人 · ${oa.name || robot.name}`}>
       <div className="modal-body stack">
         {(() => {
           const lb = resolveLocalBotDisplay(discovered, robot.localTarget.tool, robot.localTarget.botId);
@@ -1033,32 +1031,23 @@ function RobotEditor({robot,config,discovered,url,close,onConfigUpdated}:
   );
 }
 
-function RobotEditorFrame({ busy, close, panelRef, title, children }: {
+function RobotEditorFrame({ busy, close, title, children }: {
   busy: boolean;
   close: () => void;
-  panelRef: React.RefObject<HTMLDivElement>;
   title: string;
   children: React.ReactNode;
 }) {
-  useEscapeKey(!busy, close);
-  useModalFocusTrap(true, panelRef);
   // 使用普通层叠模态容器替代原生 dialog.showModal() Top Layer，防止内部 Portal Tooltip 被遮挡
   return (
-    <div className="modal-backdrop" onClick={() => !busy && close()}>
-      <div
-        ref={panelRef}
-        className="modal-panel wide robot-editor"
-        role="dialog"
-        aria-modal="true"
-        aria-label={title}
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="card-header">
-          <h3 className="card-title">{title}</h3>
-          <IconButton icon={X} label="关闭" disabled={busy} onClick={close} />
-        </div>
-        {children}
-      </div>
-    </div>
+    <Modal
+      open
+      onClose={close}
+      title={title}
+      closeDisabled={busy}
+      closeOnBackdrop
+      panelClassName="wide robot-editor"
+    >
+      {children}
+    </Modal>
   );
 }

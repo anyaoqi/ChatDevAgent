@@ -9,7 +9,6 @@ import {
   Radio,
   RefreshCw,
   ShieldCheck,
-  X,
   XCircle,
 } from 'lucide-react';
 import type {
@@ -21,7 +20,7 @@ import type {
   VerifyCaptureEvent,
 } from '../types/desktop';
 import { PLATFORM_LABELS, resolveLocalBotDisplay, toolNames, type PlatformId } from '../platforms';
-import { IconButton, useEscapeKey } from './Controls';
+import { Modal } from './Controls';
 
 export interface ConnectionTestTarget {
   id: string;
@@ -225,8 +224,6 @@ export function ConnectionTestModal({
     stopProbeQuietly();
     onClose();
   }, [onClose, stopProbeQuietly]);
-
-  useEscapeKey(open, handleClose);
 
   const runChecks = useCallback(async () => {
     const activeTarget = targetRef.current;
@@ -646,14 +643,16 @@ export function ConnectionTestModal({
   const isWechat = target.platform === 'wechat';
 
   return (
-    <div className="modal-backdrop" style={{ zIndex: 75 }}>
-      <div className="modal-panel" role="dialog" aria-modal="true" aria-label="测试连接">
-        <div className="card-header">
-          <h3 className="card-title">
-            <ShieldCheck size={16} /> 测试连接
-          </h3>
-          <IconButton icon={X} label="关闭" onClick={handleClose} />
-        </div>
+    <Modal
+      open={open}
+      onClose={handleClose}
+      title={
+        <>
+          <ShieldCheck size={16} /> 测试连接
+        </>
+      }
+      backdropStyle={{ zIndex: 75 }}
+    >
 
         <div className="modal-body stack">
           <div className="binding-banner">
@@ -977,7 +976,6 @@ export function ConnectionTestModal({
             </button>
           </div>
         </div>
-      </div>
-    </div>
+    </Modal>
   );
 }

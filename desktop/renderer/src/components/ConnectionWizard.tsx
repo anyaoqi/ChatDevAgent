@@ -29,7 +29,7 @@ import {
   toolNames,
   type PlatformId,
 } from '../platforms';
-import { CopyButton, IconButton, OptionCard, SegmentedControl, useEscapeKey } from './Controls';
+import { CopyButton, IconButton, Modal, OptionCard, SegmentedControl } from './Controls';
 import { generateLocalCallbackSecret, CallbackInfo, OaRobotFields } from './OaRobotFields';
 import { ConnectionTestModal } from './ConnectionTestModal';
 
@@ -302,23 +302,10 @@ export function ConnectionWizard({
     }
   }, [open, editingConnection, defaultPlatform, config, existingIds, presetBot, discovered]);
 
-  const dialogRef = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    if (!open) return;
-    const previous = document.activeElement;
-    const dialog = dialogRef.current;
-    dialog?.focus();
-    return () => {
-      if (previous instanceof HTMLElement) previous.focus();
-    };
-  }, [open]);
-
   const bodyRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (open) bodyRef.current?.scrollTo({ top: 0 });
   }, [open, step, errorMsg]);
-
-  useEscapeKey(open && !saving && !testModalOpen, onClose);
 
   if (!open) return null;
 
@@ -492,31 +479,15 @@ export function ConnectionWizard({
   const hasAvailableBots = Boolean(activeToolInfo?.bots.some((b) => b.boundTo.every((x) => x.id === connId)));
 
   return (
-    <div className="modal-backdrop">
-      <div
-        ref={dialogRef}
-        tabIndex={-1}
-        className="modal-panel wide"
-        role="dialog"
-        onKeyDown={(event) => {
-          if (event.key !== 'Tab') return;
-          const items = Array.from(event.currentTarget.querySelectorAll<HTMLElement>(
-            'button:enabled, input:enabled, select:enabled, textarea:enabled, summary, a[href]',
-          )).filter((item) => item.getClientRects().length);
-          const first = items[0];
-          const last = items[items.length - 1];
-          if (event.shiftKey && (event.target === first || event.target === event.currentTarget)) {
-            event.preventDefault();
-            last?.focus();
-          } else if (!event.shiftKey && event.target === last) {
-            event.preventDefault();
-            first?.focus();
-          }
-        }}
-        aria-modal="true"
-        aria-label={editingConnection ? '编辑连接' : '新建连接'}
-      >
-        <div className="card-header">
+    <Modal
+      open={open}
+      onClose={onClose}
+      closeDisabled={saving}
+      closeOnEscape={!saving && !testModalOpen}
+      panelClassName="wide"
+      ariaLabel={editingConnection ? '编辑连接' : '新建连接'}
+    >
+      <div className="card-header">
           <h3 className="card-title">
             <ArrowLeftRight size={16} />
             {editingConnection ? `编辑连接：${getPlatformRobotName(editingConnection)}` : '新建连接'}
@@ -1037,7 +1008,6 @@ export function ConnectionWizard({
             )}
           </div>
         </div>
-      </div>
 
       <ConnectionTestModal
         open={testModalOpen}
@@ -1070,6 +1040,6 @@ export function ConnectionWizard({
         }}
         onClose={() => setTestModalOpen(false)}
       />
-    </div>
+    </Modal>
   );
 }

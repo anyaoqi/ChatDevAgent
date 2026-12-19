@@ -32,7 +32,7 @@ import type {
   SupervisorState,
 } from './types/desktop';
 import { StatusPill } from './components/StatusPill';
-import { IconButton, useEscapeKey, useModalFocusTrap } from './components/Controls';
+import { Modal } from './components/Controls';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { ConnectionWizard } from './components/ConnectionWizard';
 import { OverviewPage } from './pages/OverviewPage';
@@ -104,7 +104,6 @@ export function App() {
   const [legacyFocusSeq, setLegacyFocusSeq] = useState(0);
   const [templateFocusSeq, setTemplateFocusSeq] = useState(0);
   const [policyPushFocusSeq, setPolicyPushFocusSeq] = useState(0);
-  const confirmStopRef = useRef<HTMLDivElement>(null);
   const bootstrapSeqRef = useRef(0);
   const discoverInFlightRef = useRef<Promise<void> | null>(null);
   const themeTransitioningRef = useRef(false);
@@ -196,9 +195,6 @@ export function App() {
       persistTheme();
     }
   };
-
-  useEscapeKey(confirmStopOpen && !busyAction, () => setConfirmStopOpen(false));
-  useModalFocusTrap(confirmStopOpen, confirmStopRef);
 
   useEffect(() => {
     if (!IS_WIN_ELECTRON || typeof window.chatDevDesktop?.setOverlayDimmed !== 'function') return;
@@ -796,22 +792,17 @@ export function App() {
         />
       </ErrorBoundary>
 
-      {confirmStopOpen && (
-        <div className="modal-backdrop" onClick={() => !busyAction && setConfirmStopOpen(false)}>
-          <div
-            ref={confirmStopRef}
-            className="modal-panel"
-            role="dialog"
-            aria-modal="true"
-            aria-label="确认关闭后台服务"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="card-header">
-              <h3 className="card-title">
-                <AlertTriangle size={16} style={{ color: 'var(--warn)' }} /> 确认关闭后台服务
-              </h3>
-              <IconButton icon={X} label="关闭" disabled={Boolean(busyAction)} onClick={() => setConfirmStopOpen(false)} />
-            </div>
+      <Modal
+        open={confirmStopOpen}
+        onClose={() => setConfirmStopOpen(false)}
+        closeDisabled={Boolean(busyAction)}
+        closeOnBackdrop
+        title={
+          <>
+            <AlertTriangle size={16} style={{ color: 'var(--warn)' }} /> 确认关闭后台服务
+          </>
+        }
+      >
             <div className="modal-body stack-sm">
               <div>关闭后将停止接收与处理线上机器人消息，直至再次点击「启动服务」。</div>
               {activeJobs > 0 ? (
@@ -845,9 +836,7 @@ export function App() {
                 <Power size={14} /> 确认关闭服务
               </button>
             </div>
-          </div>
-        </div>
-      )}
+      </Modal>
     </div>
   );
 }

@@ -20,7 +20,6 @@ import {
   ShieldCheck,
   Sliders,
   Trash2,
-  X,
 } from 'lucide-react';
 import type {
   BackupManifest,
@@ -32,11 +31,10 @@ import type {
 import {
   ActionMenu,
   ChipToggle,
-  IconButton,
+  Modal,
   OptionCard,
   SegmentedControl,
   ToggleSwitch,
-  useEscapeKey,
 } from '../components/Controls';
 import { ConnectionTestModal, type ConnectionTestTarget } from '../components/ConnectionTestModal';
 
@@ -89,10 +87,6 @@ export function ConnectionsPage({
   const [feedback, setFeedback] = useState<{ kind: 'ok' | 'danger'; text: string } | null>(null);
   const bestIp = discovered?.networkInterfaces?.[0]?.address || '127.0.0.1';
   const port = runtime.snapshot?.port ?? config.system.port;
-
-  useEscapeKey(Boolean(policyTarget) && !policySaving, () => setPolicyTarget(null));
-  useEscapeKey(Boolean(rebindTarget) && !rebindBusy, () => setRebindTarget(null));
-  useEscapeKey(Boolean(confirmDelete), () => setConfirmDelete(null));
 
   function openPolicyModal(conn: ConnectionView) {
     setFeedback(null);
@@ -467,15 +461,18 @@ export function ConnectionsPage({
       />
 
       {/* 策略与高级设置弹窗（原向导中的高级设置归位于此） */}
-      {policyTarget && (
-        <div className="modal-backdrop">
-          <div className="modal-panel" role="dialog" aria-modal="true" aria-label="策略与高级设置">
-            <div className="card-header">
-              <h3 className="card-title">
-                <Sliders size={16} /> 策略与高级设置：{policyTarget.name}
-              </h3>
-              <IconButton icon={X} label="关闭" disabled={policySaving} onClick={() => setPolicyTarget(null)} />
-            </div>
+      <Modal
+        open={Boolean(policyTarget)}
+        onClose={() => setPolicyTarget(null)}
+        closeDisabled={policySaving}
+        title={
+          <>
+            <Sliders size={16} /> 策略与高级设置：{policyTarget?.name}
+          </>
+        }
+      >
+        {policyTarget && (
+          <>
             <div className="modal-body stack">
               {policyError && (
                 <div className="alert danger" role="alert" style={{ padding: '10px 12px' }}>
@@ -556,20 +553,24 @@ export function ConnectionsPage({
                 <Save size={14} /> {policySaving ? '保存中...' : '保存策略'}
               </button>
             </div>
-          </div>
-        </div>
-      )}
+          </>
+        )}
+      </Modal>
 
       {/* M3 安全换绑弹窗（预览受影响群 + 自动暂停接单 + 清空旧会话 + 备份落盘） */}
-      {rebindTarget && (
-        <div className="modal-backdrop">
-          <div className="modal-panel wide" role="dialog" aria-modal="true" aria-label={`安全换绑本地助手：${getPlatformRobotName(rebindTarget)}`}>
-            <div className="card-header">
-              <h3 className="card-title">
-                <Repeat size={16} /> 安全换绑本地助手：{getPlatformRobotName(rebindTarget)}
-              </h3>
-              <IconButton icon={X} label="关闭" disabled={rebindBusy} onClick={() => setRebindTarget(null)} />
-            </div>
+      <Modal
+        open={Boolean(rebindTarget)}
+        onClose={() => setRebindTarget(null)}
+        closeDisabled={rebindBusy}
+        panelClassName="wide"
+        title={
+          <>
+            <Repeat size={16} /> 安全换绑本地助手：{rebindTarget ? getPlatformRobotName(rebindTarget) : ''}
+          </>
+        }
+      >
+        {rebindTarget && (
+          <>
             <div className="modal-body stack">
               {rebindError && (
                 <div className="alert danger" role="alert" style={{ padding: '10px 12px' }}>
@@ -685,17 +686,19 @@ export function ConnectionsPage({
                 {rebindBusy ? '正在安全换绑...' : `确认换绑到 ${rebindTool} / ${rebindBot || '...'}`}
               </button>
             </div>
-          </div>
-        </div>
-      )}
+          </>
+        )}
+      </Modal>
 
       {/* 移除连接确认弹窗 */}
-      {confirmDelete && (
-        <div className="modal-backdrop">
-          <div className="modal-panel" role="dialog" aria-modal="true" aria-label={`移除本地连接登记：${confirmDelete.name}`}>
-            <div className="card-header">
-              <h3 className="card-title">移除本地连接登记：{confirmDelete.name}</h3>
-            </div>
+      <Modal
+        open={Boolean(confirmDelete)}
+        onClose={() => setConfirmDelete(null)}
+        showCloseButton={false}
+        title={`移除本地连接登记：${confirmDelete?.name || ''}`}
+      >
+        {confirmDelete && (
+          <>
             <div className="modal-body stack-sm">
               <div>确定要从本机 <span className="mono">agents.json</span> 移除连接 <strong>{confirmDelete.id}</strong> 吗？</div>
               {confirmDelete.linkedGroups.length > 0 && (
@@ -711,9 +714,9 @@ export function ConnectionsPage({
               <button className="btn" onClick={() => setConfirmDelete(null)}>取消</button>
               <button className="btn btn-danger" onClick={() => void handleConfirmDelete()}>确认移除</button>
             </div>
-          </div>
-        </div>
-      )}
+          </>
+        )}
+      </Modal>
     </div>
   );
 }

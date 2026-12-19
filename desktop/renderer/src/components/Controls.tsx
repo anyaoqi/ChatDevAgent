@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { Check, Copy, Ellipsis, X, type LucideIcon } from 'lucide-react';
 
@@ -55,8 +55,12 @@ export function useModalFocusTrap(enabled: boolean, panelRef: { current: HTMLEle
     const getFocusable = () => {
       const root = panelRef.current;
       if (!root) return [];
-      return Array.from(root.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR))
-        .filter((el) => el.offsetParent !== null || el === document.activeElement);
+      return Array.from(root.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter((el) => {
+        if (el === document.activeElement) return true;
+        if (el.hasAttribute('hidden') || el.closest('[hidden], [aria-hidden="true"]')) return false;
+        const style = window.getComputedStyle(el);
+        return style.display !== 'none' && style.visibility !== 'hidden';
+      });
     };
 
     const rafId = window.requestAnimationFrame(() => {
@@ -271,19 +275,34 @@ export function CopyButton({
   iconOnly?: boolean;
 }) {
   const [copied, setCopied] = useState(false);
-  if (iconOnly) return <IconButton label={copied ? copiedLabel : label} icon={copied ? Check : Copy}
-    onClick={() => void handleCopy()} disabled={!text} />;
+  const timerRef = useRef<number | null>(null);
+
+  useEffect(() => () => {
+    if (timerRef.current !== null) {
+      window.clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+  }, []);
 
   async function handleCopy() {
     if (!text) return;
     try {
       await navigator.clipboard.writeText(text);
       setCopied(true);
-      setTimeout(() => setCopied(false), 1600);
+      if (timerRef.current !== null) {
+        window.clearTimeout(timerRef.current);
+      }
+      timerRef.current = window.setTimeout(() => {
+        timerRef.current = null;
+        setCopied(false);
+      }, 1600);
     } catch {
       // 忽略剪贴板受限异常
     }
   }
+
+  if (iconOnly) return <IconButton label={copied ? copiedLabel : label} icon={copied ? Check : Copy}
+    onClick={() => void handleCopy()} disabled={!text} />;
 
   return (
     <button type="button" className={className} aria-label={label || '复制回调地址'} title={label || '复制回调地址'} onClick={() => void handleCopy()} disabled={!text}>
@@ -350,8 +369,84 @@ export function ChipToggle({
   );
 }
 
+export interface ModalProps {
+  open: boolean;
+  onClose?: () => void;
+  title?: ReactNode;
+  ariaLabel?: string;
+  headerRight?: ReactNode;
+  showCloseButton?: boolean;
+  closeDisabled?: boolean;
+  closeOnEscape?: boolean;
+  closeOnBackdrop?: boolean;
+  panelClassName?: string;
+  backdropClassName?: string;
+  backdropStyle?: CSSProperties;
+  children: ReactNode;
+}
+
 /**
- * 统一二次确认弹窗（替代浏览器原生 window.confirm，内置 Esc 关闭）。
+ * 统一模态弹窗容器：内置 role="dialog"、aria-labelledby / aria-label、
+ * 栈式 Esc 关闭、Tab 焦点循环与关闭后焦点归位。
+ */
+export function Modal({
+  open,
+  onClose,
+  title,
+  ariaLabel,
+  headerRight,
+  showCloseButton = true,
+  closeDisabled = false,
+  closeOnEscape = true,
+  closeOnBackdrop = false,
+  panelClassName = '',
+  backdropClassName = '',
+  backdropStyle,
+  children,
+}: ModalProps) {
+  const titleId = useId();
+  const panelRef = useRef<HTMLDivElement>(null);
+  const canClose = Boolean(onClose) && !closeDisabled;
+
+  useEscapeKey(open && closeOnEscape && canClose, () => onClose?.());
+  useModalFocusTrap(open, panelRef);
+
+  if (!open) return null;
+
+  const hasTitle = title !== undefined && title !== null;
+  return (
+    <div
+      className={backdropClassName ? `modal-backdrop ${backdropClassName}` : 'modal-backdrop'}
+      style={backdropStyle}
+      onClick={closeOnBackdrop && canClose ? () => onClose?.() : undefined}
+    >
+      <div
+        ref={panelRef}
+        className={panelClassName ? `modal-panel ${panelClassName}` : 'modal-panel'}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={hasTitle ? titleId : undefined}
+        aria-label={hasTitle ? undefined : ariaLabel}
+        tabIndex={-1}
+        onClick={(e) => e.stopPropagation()}
+      >
+        {hasTitle && (
+          <div className="card-header">
+            <h3 id={titleId} className="card-title">{title}</h3>
+            {headerRight}
+            {showCloseButton && onClose && (
+              <IconButton icon={X} label="关闭" disabled={closeDisabled} onClick={onClose} />
+            )}
+          </div>
+        )}
+        {children}
+      </div>
+    </div>
+  );
+}
+
+/**
+ * 统一二次确认弹窗（替代浏览器原生 window.confirm，内置 Esc 与焦点管理）。
  */
 export function ConfirmModal({
   open,
@@ -376,34 +471,24 @@ export function ConfirmModal({
   onCancel: () => void;
   onConfirm: () => void;
 }) {
-  useEscapeKey(open && !busy, onCancel);
-  const panelRef = useRef<HTMLDivElement>(null);
-  useModalFocusTrap(open, panelRef);
-  if (!open) return null;
   return (
-    <div className="modal-backdrop">
-      <div ref={panelRef} className="modal-panel" role="dialog" aria-modal="true" tabIndex={-1}>
-        <div className="card-header">
-          <h3 className="card-title">{title}</h3>
-          <IconButton icon={X} label="关闭" disabled={busy} onClick={onCancel} />
-        </div>
-        <div className="modal-body stack-sm">
-          <div>{description}</div>
-          {detail && <div className="muted" style={{ fontSize: 12.5 }}>{detail}</div>}
-        </div>
-        <div className="modal-footer">
-          <button type="button" className="btn" disabled={busy} onClick={onCancel}>{cancelLabel}</button>
-          <button
-            type="button"
-            className={`btn ${danger ? 'btn-danger' : 'btn-primary'}`}
-            disabled={busy}
-            onClick={onConfirm}
-          >
-            {confirmLabel}
-          </button>
-        </div>
+    <Modal open={open} onClose={onCancel} title={title} closeDisabled={busy}>
+      <div className="modal-body stack-sm">
+        <div>{description}</div>
+        {detail && <div className="muted" style={{ fontSize: 12.5 }}>{detail}</div>}
       </div>
-    </div>
+      <div className="modal-footer">
+        <button type="button" className="btn" disabled={busy} onClick={onCancel}>{cancelLabel}</button>
+        <button
+          type="button"
+          className={`btn ${danger ? 'btn-danger' : 'btn-primary'}`}
+          disabled={busy}
+          onClick={onConfirm}
+        >
+          {confirmLabel}
+        </button>
+      </div>
+    </Modal>
   );
 }
 
