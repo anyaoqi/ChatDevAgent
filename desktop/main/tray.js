@@ -25,10 +25,11 @@ function createTrayManager({
 }) {
   let tray = null;
   let lastStatus = 'stopped';
+  let lastMenuKey = '';
   let lastSupervisorState = null;
   let lastDesktopPrefs = null;
 
-  function updateMenu(supervisorState, desktopPrefs) {
+  function updateMenu(supervisorState, desktopPrefs, { force = false } = {}) {
     lastSupervisorState = supervisorState || lastSupervisorState;
     lastDesktopPrefs = desktopPrefs || lastDesktopPrefs;
     if (!tray) return;
@@ -42,6 +43,10 @@ function createTrayManager({
     const hasProblem = hasError || status === 'unconfigured';
     const launchAtLogin = Boolean(desktopPrefs?.launchAtLogin);
     const isDark = Boolean(nativeTheme?.shouldUseDarkColors);
+
+    const menuKey = [status, port, launchAtLogin ? 1 : 0, isDark ? 1 : 0].join('|');
+    if (!force && menuKey === lastMenuKey) return;
+    lastMenuKey = menuKey;
 
     if (status !== lastStatus) {
       lastStatus = status;
@@ -131,12 +136,13 @@ function createTrayManager({
     tray.on('click', () => onShowMain(''));
     tray.on('double-click', () => onShowMain(''));
     nativeTheme.on('updated', handleThemeUpdated);
-    updateMenu(initialState, initialPrefs);
+    updateMenu(initialState, initialPrefs, { force: true });
     return tray;
   }
 
   function destroy() {
     nativeTheme.off('updated', handleThemeUpdated);
+    lastMenuKey = '';
     if (tray) {
       tray.destroy();
       tray = null;

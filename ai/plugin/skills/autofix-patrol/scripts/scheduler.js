@@ -19,20 +19,60 @@ const path = require('node:path');
 const { spawn } = require('node:child_process');
 
 let safeAtomicWriteFile = null;
+let spawnCapture = null;
 try {
-  ({ safeAtomicWriteFile } = require('../../../../../core/src/utils'));
+  ({ safeAtomicWriteFile, spawnCapture } = require('../../../../../core/src/utils'));
 } catch { /* 独立 skill 目录拷贝后运行时的降级兼容 */ }
 
 const SILENT_TOKEN = '[PATROL_SILENT]';
 const TICK_MS = 15 * 1000;
 const INFLIGHT_TIMEOUT_MS = 40 * 60 * 1000;
 
-function checkAdevAuth(timeoutMs = 6000) {
+function parseAdevAuthOutput(code, stdout, stderr, errMessage = '') {
+  if (code !== 0) {
+    const errText = (stderr || stdout || errMessage).trim();
+    const notFound = /not recognized|command not found|ENOENT|不是内部或外部命令/i.test(errText);
+    return {
+      ok: false,
+      reason: notFound ? 'not_installed' : 'unauthenticated',
+      message: notFound
+        ? '本机未安装 adev CLI'
+        : '本机 adev 尚未登录或 API Key 无效',
+    };
+  }
+  try {
+    const s = stdout.indexOf('{');
+    const e = stdout.lastIndexOf('}');
+    const obj = (s >= 0 && e > s) ? JSON.parse(stdout.slice(s, e + 1)) : null;
+    if (!obj || (!obj.id && !obj.username && !obj.nickname)) {
+      return { ok: false, reason: 'unauthenticated', message: '本机 adev 尚未登录或返回身份为空' };
+    }
+    const label = obj.nickname && obj.username
+      ? `${obj.nickname} (${obj.username})`
+      : (obj.nickname || obj.username || `#${obj.id}`);
+    return { ok: true, user: { id: obj.id, username: obj.username, nickname: obj.nickname }, label };
+  } catch {
+    return { ok: false, reason: 'unauthenticated', message: '无法解析 adev 身份信息，请重新登录' };
+  }
+}
+
+async function checkAdevAuth(timeoutMs = 6000) {
+  if (typeof spawnCapture === 'function') {
+    const res = await spawnCapture('adev', ['me', '--json'], { timeoutMs, label: 'adev' });
+    if (res.timedOut) {
+      return { ok: false, reason: 'timeout', message: '检查 adev 登录态超时（请确认网络及 adev CLI 可用）' };
+    }
+    if (!res.ok && res.code === -1 && /ENOENT|未找到|无法解包/i.test(res.error || '')) {
+      return { ok: false, reason: 'not_installed', message: `未找到 adev 命令（${res.error || 'ENOENT'}）` };
+    }
+    return parseAdevAuthOutput(res.code, res.stdout || '', res.stderr || '', res.error || '');
+  }
+
   return new Promise((resolve) => {
     let stdout = '';
     let stderr = '';
     let finished = false;
-    const child = spawn('adev me --json', { shell: true, windowsHide: true });
+    const child = spawn('adev', ['me', '--json'], { shell: false, windowsHide: true });
     const timer = setTimeout(() => {
       if (finished) return;
       finished = true;
@@ -52,31 +92,7 @@ function checkAdevAuth(timeoutMs = 6000) {
       if (finished) return;
       finished = true;
       clearTimeout(timer);
-      if (code !== 0) {
-        const errText = (stderr || stdout).trim();
-        const notFound = /not recognized|command not found|不是内部或外部命令/i.test(errText);
-        return resolve({
-          ok: false,
-          reason: notFound ? 'not_installed' : 'unauthenticated',
-          message: notFound
-            ? '本机未安装 adev CLI'
-            : '本机 adev 尚未登录或 API Key 无效',
-        });
-      }
-      try {
-        const s = stdout.indexOf('{');
-        const e = stdout.lastIndexOf('}');
-        const obj = (s >= 0 && e > s) ? JSON.parse(stdout.slice(s, e + 1)) : null;
-        if (!obj || (!obj.id && !obj.username && !obj.nickname)) {
-          return resolve({ ok: false, reason: 'unauthenticated', message: '本机 adev 尚未登录或返回身份为空' });
-        }
-        const label = obj.nickname && obj.username
-          ? `${obj.nickname} (${obj.username})`
-          : (obj.nickname || obj.username || `#${obj.id}`);
-        return resolve({ ok: true, user: { id: obj.id, username: obj.username, nickname: obj.nickname }, label });
-      } catch {
-        return resolve({ ok: false, reason: 'unauthenticated', message: '无法解析 adev 身份信息，请重新登录' });
-      }
+      resolve(parseAdevAuthOutput(code, stdout, stderr));
     });
   });
 }

@@ -2,7 +2,7 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { inferImageExt, sanitizeFileName, plainify, migrateLegacyDataFile, safeAtomicWriteFile } = require('../../core/src/utils');
-const { fetchWithTimeout, createKeyedSendQueue, readResponseBytesWithLimit } = require('../shared');
+const { fetchWithTimeout, createKeyedSendQueue, readResponseBytesWithLimit, resolveBoundAgentId: resolveChannelBoundAgentId } = require('../shared');
 
 const DEFAULT_BASE_URL = (process.env.WECHAT_BASE_URL || 'https://ilinkai.weixin.qq.com').replace(/\/+$/, '');
 const DEFAULT_CDN_BASE = (process.env.WECHAT_CDN_BASE || 'https://novac2c.cdn.weixin.qq.com/c2c').replace(/\/+$/, '');
@@ -309,11 +309,7 @@ function createWechatChannel(coreConfig) {
   }
 
   function resolveBoundAgentId() {
-    if (!agentManagerRef) return '';
-    const all = agentManagerRef.load().filter((a) => Boolean(a.channels?.wechat));
-    const exact = auth?.botId ? all.find((a) => String(a.channels.wechat.uid || '') === String(auth.botId)) : null;
-    if (exact) return exact.id;
-    return all.length === 1 ? all[0].id : '';
+    return resolveChannelBoundAgentId(agentManagerRef, 'wechat', auth?.botId ? [auth.botId] : []);
   }
   const sendQueue = createKeyedSendQueue();
 

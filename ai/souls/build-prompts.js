@@ -88,6 +88,8 @@ const targets = [
     file: 'agile-full.md',
     sources: [
       'ai/souls/agile/SOUL.md',
+      'ai/souls/shared/redlines.md',
+      'ai/plugin/skills/oa-group-reply/SKILL.md',
     ],
   },
 ];

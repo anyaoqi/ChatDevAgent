@@ -1,17 +1,41 @@
-const SENSITIVE_ENV_KEY_RE = /(?:SECRET|TOKEN|PASSWORD|PASSWD|API_KEY|APP_KEY|PRIVATE_KEY|ACCESS_KEY|CREDENTIAL|COOKIE|AUTH_KEY|CLIENT_SECRET|SIGN_SECRET|CALLBACK_SECRET)/i;
-const SENSITIVE_JSON_FIELD_RE = /(?:secret|token|password|passwd|api_?key|app_?key|app_?secret|client_?secret|sign_?secret|callback_?secret|private_?key|access_?key|credential|cookie)/i;
+const SENSITIVE_ENV_KEY_RE = /(?:SECRET|TOKEN|PASSWORD|PASSWD|API_KEY|APP_KEY|PRIVATE_KEY|ACCESS_KEY|CREDENTIAL|COOKIE|AUTH_KEY|CLIENT_SECRET|SIGN_SECRET|CALLBACK_SECRET|ENCRYPT_KEY|AES_KEY|ENCODING_AES_KEY)/i;
+const SENSITIVE_JSON_FIELD_RE = /(?:secret|token|password|passwd|api_?key|app_?key|app_?secret|client_?secret|sign_?secret|callback_?secret|private_?key|access_?key|credential|cookie|encrypt_?key|aes_?key|encoding_?aes_?key)/i;
+const UUID_SEGMENT_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const TOKEN_PARENT_SEGMENTS = new Set(['hook', 'hooks', 'token', 'tokens', 'key', 'secret']);
+const LONG_MIXED_TOKEN_RE = /^(?=.*[A-Za-z])(?=.*\d)[A-Za-z0-9_-]{20,}$/;
+const LONG_HEX_TOKEN_RE = /^[0-9a-f]{24,}$/i;
 
 function maskWebhookUrl(rawUrl) {
   const s = String(rawUrl || '').trim();
   if (!s) return '';
   try {
     const u = new URL(s);
+    if (u.password) {
+      u.password = '****';
+    } else if (u.username && u.username.length >= 8) {
+      u.username = '****';
+    }
     for (const k of [...u.searchParams.keys()]) {
       const val = u.searchParams.get(k) || '';
       if (/(?:token|key|secret|sign|auth)/i.test(k) && val) {
         u.searchParams.set(k, maskSecretValue(val));
       }
     }
+    const segs = u.pathname.split('/');
+    let prevLower = '';
+    for (let i = 0; i < segs.length; i++) {
+      const seg = segs[i];
+      if (!seg) continue;
+      const isSecretSeg = UUID_SEGMENT_RE.test(seg)
+        || (TOKEN_PARENT_SEGMENTS.has(prevLower) && seg.length >= 8)
+        || LONG_MIXED_TOKEN_RE.test(seg)
+        || LONG_HEX_TOKEN_RE.test(seg);
+      prevLower = seg.toLowerCase();
+      if (isSecretSeg) {
+        segs[i] = maskSecretValue(seg);
+      }
+    }
+    u.pathname = segs.join('/');
     return u.toString();
   } catch {
     return maskSecretValue(s);

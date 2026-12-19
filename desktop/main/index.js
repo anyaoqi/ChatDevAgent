@@ -185,6 +185,7 @@ app.on('before-quit', (event) => {
 app.whenReady().then(async () => {
   ensureUpgradeBackup(homeCtx.homeDir, app.getVersion());
   const initialPrefs = readDesktopPrefs(homeCtx.homeDir);
+  let currentPrefs = initialPrefs;
   nativeTheme.themeSource = initialPrefs.theme;
   let loginEnabled = Boolean(initialPrefs.launchAtLogin);
   applyLoginItemSetting(loginEnabled);
@@ -200,8 +201,11 @@ app.whenReady().then(async () => {
     rendererIndexHtml: RENDERER_INDEX,
     devServerUrl: DEV_SERVER_URL,
     appUserModelId: APP_USER_MODEL_ID,
-    getDesktopPrefs: () => readDesktopPrefs(homeCtx.homeDir),
-    saveWindowBounds: (bounds) => writeDesktopPrefs(homeCtx.homeDir, { windowBounds: bounds }),
+    getDesktopPrefs: () => currentPrefs,
+    saveWindowBounds: (bounds) => {
+      currentPrefs = writeDesktopPrefs(homeCtx.homeDir, { windowBounds: bounds });
+      return currentPrefs;
+    },
     isQuitting: () => isQuitting,
     onQuitRequested: () => { void quitSafely(); },
   });
@@ -214,6 +218,7 @@ app.whenReady().then(async () => {
     onRestartCore: () => { void supervisor.restart({ reason: 'tray_restart' }); },
     onToggleLaunchAtLogin: (enabled) => {
       const next = writeDesktopPrefs(homeCtx.homeDir, { launchAtLogin: enabled });
+      currentPrefs = next;
       loginEnabled = next.launchAtLogin;
       applyLoginItemSetting(next.launchAtLogin);
       trayManager.updateMenu(supervisor.getState(), next);
@@ -229,6 +234,7 @@ app.whenReady().then(async () => {
     rendererIndexHtml: RENDERER_INDEX,
     devServerUrl: DEV_SERVER_URL,
     onPrefsChanged: (nextPrefs) => {
+      currentPrefs = nextPrefs;
       nativeTheme.themeSource = nextPrefs.theme;
       if (loginEnabled !== nextPrefs.launchAtLogin) {
         loginEnabled = nextPrefs.launchAtLogin;
@@ -241,7 +247,7 @@ app.whenReady().then(async () => {
   });
 
   supervisor.on('state', (state) => {
-    trayManager.updateMenu(state, readDesktopPrefs(homeCtx.homeDir));
+    trayManager.updateMenu(state, currentPrefs);
     windowManager.broadcast('desktop:runtimeState', state);
   });
 

@@ -10,7 +10,13 @@ function createBackendRunner(config) {
 
   // 自动发现 ai/runners/ 及 BACKEND_PLUGIN_DIRS 中的 AI 运行时插件
   for (const item of discoverPlugins(__dirname, config.backendPluginDirs)) {
-    const mod = require(item.entry);
+    let mod;
+    try {
+      mod = require(item.entry);
+    } catch (e) {
+      console.error(`[AI Runner] 加载插件失败 (${item.entry}): ${e.message}`);
+      continue;
+    }
     if (!mod || !mod.id || typeof mod.run !== 'function') continue;
     registry.set(mod.id, mod);
     for (const alias of (mod.aliases || [])) {

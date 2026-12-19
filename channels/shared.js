@@ -121,8 +121,34 @@ async function readResponseBytesWithLimit(res, maxBytes, label = '文件') {
   return { ok: true, buf };
 }
 
+/**
+ * 从 agentManager 中解析某通道当前应路由到的活跃 Agent ID：
+ * - 自动过滤已停用（enabled === false）与草稿（draft === true）的连接
+ * - 若 candidateUids 命中某个活跃连接的 uid，优先返回该连接
+ * - 否则仅当恰好存在 1 个活跃绑定连接时兜底返回，避免静默落入已停用连接
+ */
+function resolveBoundAgentId(agentManager, channelId, candidateUids = []) {
+  if (!agentManager || !channelId || typeof agentManager.load !== 'function') return '';
+  const active = agentManager.load().filter((a) => (
+    a && a.enabled !== false && !a.draft && Boolean(a.channels?.[channelId])
+  ));
+  if (!active.length) return '';
+  const candidates = (Array.isArray(candidateUids) ? candidateUids : [candidateUids])
+    .map((v) => String(v ?? '').trim())
+    .filter(Boolean);
+  if (candidates.length > 0) {
+    const exact = active.find((a) => {
+      const uid = String(a.channels[channelId]?.uid ?? '').trim();
+      return uid && candidates.includes(uid);
+    });
+    if (exact) return exact.id;
+  }
+  return active.length === 1 ? active[0].id : '';
+}
+
 module.exports = {
   fetchWithTimeout,
   createKeyedSendQueue,
   readResponseBytesWithLimit,
+  resolveBoundAgentId,
 };

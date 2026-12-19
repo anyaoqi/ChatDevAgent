@@ -67,7 +67,7 @@ function sanitizeLogLine(line) {
 }
 
 class CoreSupervisor extends EventEmitter {
-  constructor({ homeDir, coreEntry, repoRoot, nodeRuntimeOverride = null, startupTimeoutMs = 15000, stabilityWindowMs = DEFAULT_STABILITY_WINDOW_MS, backoffDelaysMs = BACKOFF_DELAYS_MS } = {}) {
+  constructor({ homeDir, coreEntry, repoRoot, nodeRuntimeOverride = null, startupTimeoutMs = 15000, stabilityWindowMs = DEFAULT_STABILITY_WINDOW_MS, backoffDelaysMs = BACKOFF_DELAYS_MS, stateEmitThrottleMs = 250 } = {}) {
     super();
     this.homeDir = path.resolve(homeDir);
     this.coreEntry = coreEntry || getCoreEntry();
@@ -76,6 +76,7 @@ class CoreSupervisor extends EventEmitter {
     this.startupTimeoutMs = Math.max(500, Number(startupTimeoutMs) || 15000);
     this.stabilityWindowMs = Math.max(50, Number(stabilityWindowMs) || DEFAULT_STABILITY_WINDOW_MS);
     this.backoffDelaysMs = Array.isArray(backoffDelaysMs) ? backoffDelaysMs : BACKOFF_DELAYS_MS;
+    this.stateEmitThrottleMs = Math.max(0, Number(stateEmitThrottleMs ?? 250));
 
     this.child = null;
     this.childPid = null;
@@ -94,15 +95,38 @@ class CoreSupervisor extends EventEmitter {
     this.backoffAttempt = 0;
     this.backoffTimer = null;
     this.stabilityTimer = null;
+    this._stateEmitTimer = null;
     this.startInFlight = null;
     this.stopInFlight = null;
     this.pendingCommands = new Map();
     this.reqSeq = 0;
   }
 
+  _clearStateEmitTimer() {
+    if (this._stateEmitTimer) {
+      clearTimeout(this._stateEmitTimer);
+      this._stateEmitTimer = null;
+    }
+  }
+
   _emitState() {
+    this._clearStateEmitTimer();
     this.updatedAt = Date.now();
     this.emit('state', this.getState());
+  }
+
+  _scheduleEmitState() {
+    this.updatedAt = Date.now();
+    if (this.stateEmitThrottleMs <= 0) {
+      this._emitState();
+      return;
+    }
+    if (this._stateEmitTimer) return;
+    this._stateEmitTimer = setTimeout(() => {
+      this._stateEmitTimer = null;
+      this.emit('state', this.getState());
+    }, this.stateEmitThrottleMs);
+    this._stateEmitTimer.unref?.();
   }
 
   _pushLog(stream, chunk) {
@@ -115,7 +139,7 @@ class CoreSupervisor extends EventEmitter {
     if (this.recentLogs.length > MAX_LOG_LINES) {
       this.recentLogs.splice(0, this.recentLogs.length - MAX_LOG_LINES);
     }
-    this._emitState();
+    this._scheduleEmitState();
   }
 
   _clearBackoff() {
@@ -651,6 +675,7 @@ class CoreSupervisor extends EventEmitter {
   async _doStop({ reason = 'user_stop', timeoutMs = 8000, force = false } = {}) {
     this._clearBackoff();
     this._clearStabilityTimer();
+    this._clearStateEmitTimer();
     this.intentionalStop = true;
     const child = this.child;
     if (!child || child.exitCode !== null) {
@@ -709,6 +734,7 @@ class CoreSupervisor extends EventEmitter {
     }
 
     this.backoffAttempt = 0;
+    this._clearStateEmitTimer();
     if (this.status !== 'restarting') {
       this.status = 'stopped';
     }

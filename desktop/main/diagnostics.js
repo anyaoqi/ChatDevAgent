@@ -216,10 +216,48 @@ function sanitizeSnapshotForDiagnostics(snap) {
   return clone;
 }
 
+const CHAT_CONTENT_LOG_RE = /(?:^|\s)\[(?:收到|回答|后台回答|历史|静默|去重|丢弃)\](?:\s|$)|问题="/;
+
+function isChatContentLogLine(line) {
+  return CHAT_CONTENT_LOG_RE.test(String(line || ''));
+}
+
+function readFileTailUtf8(filePath, maxBytes = 512 * 1024) {
+  let fd;
+  try {
+    fd = fs.openSync(filePath, 'r');
+    const st = fs.fstatSync(fd);
+    const total = Number(st.size || 0);
+    if (total <= 0) return '';
+    const limit = Math.max(1024, Number(maxBytes) || 512 * 1024);
+    const readLen = Math.min(total, limit);
+    const start = Math.max(0, total - readLen);
+    const buf = Buffer.allocUnsafe(readLen);
+    let offset = 0;
+    while (offset < readLen) {
+      const n = fs.readSync(fd, buf, offset, readLen - offset, start + offset);
+      if (n <= 0) break;
+      offset += n;
+    }
+    let text = buf.subarray(0, offset).toString('utf8');
+    if (start > 0) {
+      const nl = text.indexOf('\n');
+      text = nl >= 0 ? text.slice(nl + 1) : '';
+    }
+    return text;
+  } catch {
+    return '';
+  } finally {
+    if (fd !== undefined) {
+      try { fs.closeSync(fd); } catch { /* 忽略 */ }
+    }
+  }
+}
+
 function summarizeJsonlMetadata(filePath, maxLines = 120) {
   if (!fs.existsSync(filePath)) return [];
   try {
-    const lines = fs.readFileSync(filePath, 'utf8').split(/\r?\n/).filter(Boolean).slice(-maxLines);
+    const lines = readFileTailUtf8(filePath, 512 * 1024).split(/\r?\n/).filter(Boolean).slice(-maxLines);
     return lines.map((line) => {
       try {
         const rec = JSON.parse(line);
@@ -250,8 +288,12 @@ function summarizeJsonlMetadata(filePath, maxLines = 120) {
 function tailPlainTextLog(filePath, maxLines = 200) {
   if (!fs.existsSync(filePath)) return '';
   try {
-    const lines = fs.readFileSync(filePath, 'utf8').split(/\r?\n/);
-    return lines.slice(-maxLines).map((l) => sanitizeLogLine(l)).join('\n');
+    const lines = readFileTailUtf8(filePath, 512 * 1024).split(/\r?\n/);
+    return lines
+      .filter((l) => !isChatContentLogLine(l))
+      .slice(-maxLines)
+      .map((l) => sanitizeLogLine(l))
+      .join('\n');
   } catch {
     return '';
   }
@@ -349,12 +391,14 @@ function buildDiagnosticArchive({
     }
   }
 
-  // 主进程脱敏日志缓冲
+  // 主进程脱敏日志缓冲（剔除可能包含聊天正文的历史/收发日志行）
   if (Array.isArray(runtimeState?.recentLogs) && runtimeState.recentLogs.length > 0) {
-    const text = runtimeState.recentLogs
-      .map((l) => `[${l.at}] [${l.stream}] ${scrubKnownSecrets(l.text, secrets)}`)
-      .join('\n');
-    entries.push({ name: 'logs-sanitized/supervisor-recent.log', content: text + '\n' });
+    const filteredLines = runtimeState.recentLogs
+      .filter((l) => !isChatContentLogLine(l?.text))
+      .map((l) => `[${l.at}] [${l.stream}] ${scrubKnownSecrets(sanitizeLogLine(l.text), secrets)}`);
+    if (filteredLines.length > 0) {
+      entries.push({ name: 'logs-sanitized/supervisor-recent.log', content: filteredLines.join('\n') + '\n' });
+    }
   }
 
   // logDir 下纯文本服务日志尾部 + JSONL 元数据摘要（严禁打包 prompts / images / files / 原始消息正文）
@@ -407,4 +451,8 @@ module.exports = {
   buildZipBuffer,
   buildDiagnosticArchive,
   sanitizeSnapshotForDiagnostics,
+  isChatContentLogLine,
+  readFileTailUtf8,
+  tailPlainTextLog,
+  summarizeJsonlMetadata,
 };

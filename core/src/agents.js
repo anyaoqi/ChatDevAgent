@@ -6,7 +6,7 @@ const { resolveSecretPlaceholder } = require('./configuration/schema');
 // 允许修改的仓库白名单与单 Agent 并发上限。
 // agents.json 不存在时返回空列表，引擎保持兼容旧的单 Agent 模式。
 function createAgentManager(config) {
-  let cache = { mtimeMs: -1, agents: [] };
+  let cache = { mtimeMs: -1, size: -1, agents: [] };
 
   function normalizeChannelBinding(rawBinding, channelId, agentId) {
     if (!rawBinding || typeof rawBinding !== 'object') return null;
@@ -34,7 +34,7 @@ function createAgentManager(config) {
   function load() {
     try {
       const st = fs.statSync(config.agentsConfigFile);
-      if (st.mtimeMs === cache.mtimeMs) return cache.agents;
+      if (st.mtimeMs === cache.mtimeMs && st.size === cache.size) return cache.agents;
       const parsed = JSON.parse(fs.readFileSync(config.agentsConfigFile, 'utf8'));
       const raw = parsed && typeof parsed.agents === 'object' ? parsed.agents : {};
       const agents = Object.entries(raw).map(([id, a]) => {
@@ -92,7 +92,7 @@ function createAgentManager(config) {
         };
       });
       if (cache.mtimeMs !== -1) console.log(`[Agent] 检测到配置变更，已热重载（${agents.length} 个 Agent）`);
-      cache = { mtimeMs: st.mtimeMs, agents };
+      cache = { mtimeMs: st.mtimeMs, size: st.size, agents };
       return agents;
     } catch (e) {
       if (e.code !== 'ENOENT') console.error(`[Agent] 读取 ${config.agentsConfigFile} 失败（沿用旧缓存）: ${e.message}`);

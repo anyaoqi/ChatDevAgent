@@ -1,7 +1,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { inferImageExt, sanitizeFileName, migrateLegacyDataFile, safeAtomicWriteFile } = require('../../core/src/utils');
-const { fetchWithTimeout, createKeyedSendQueue, readResponseBytesWithLimit } = require('../shared');
+const { fetchWithTimeout, createKeyedSendQueue, readResponseBytesWithLimit, resolveBoundAgentId: resolveChannelBoundAgentId } = require('../shared');
 
 function isValidDingtalkWebhookUrl(rawUrl) {
   try {
@@ -174,11 +174,7 @@ function createDingtalkChannel(coreConfig) {
   const sourceInstance = `dingtalk:${clientId}`;
 
   function resolveBoundAgentId() {
-    if (!agentManagerRef) return '';
-    const all = agentManagerRef.load().filter((a) => Boolean(a.channels?.dingtalk));
-    const exact = all.find((a) => a.channels.dingtalk.uid && [robotCode, clientId].includes(String(a.channels.dingtalk.uid)));
-    if (exact) return exact.id;
-    return all.length === 1 ? all[0].id : '';
+    return resolveChannelBoundAgentId(agentManagerRef, 'dingtalk', [robotCode, clientId]);
   }
 
   return {

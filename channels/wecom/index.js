@@ -2,7 +2,7 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { inferImageExt, sanitizeFileName, migrateLegacyDataFile, safeAtomicWriteFile } = require('../../core/src/utils');
-const { fetchWithTimeout, createKeyedSendQueue, readResponseBytesWithLimit } = require('../shared');
+const { fetchWithTimeout, createKeyedSendQueue, readResponseBytesWithLimit, resolveBoundAgentId: resolveChannelBoundAgentId } = require('../shared');
 
 function parseWecomAesKey(rawKey) {
   const s = String(rawKey || '').trim();
@@ -146,11 +146,7 @@ function createWecomChannel(coreConfig) {
   const sourceInstance = `wecom:${botId}`;
 
   function resolveBoundAgentId() {
-    if (!agentManagerRef) return '';
-    const all = agentManagerRef.load().filter((a) => Boolean(a.channels?.wecom));
-    const exact = all.find((a) => a.channels.wecom.uid && String(a.channels.wecom.uid) === String(botId));
-    if (exact) return exact.id;
-    return all.length === 1 ? all[0].id : '';
+    return resolveChannelBoundAgentId(agentManagerRef, 'wecom', [botId]);
   }
 
   async function downloadMedia(item, destDir, isImage) {

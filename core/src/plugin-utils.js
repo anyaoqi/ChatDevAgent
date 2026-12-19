@@ -40,7 +40,7 @@ function discoverPlugins(baseDir, extraDirs = []) {
           hasPkg: fs.existsSync(path.join(pluginDir, 'package.json')),
           hasNodeModules: fs.existsSync(path.join(pluginDir, 'node_modules')),
         });
-      } else if (entry.isFile() && entry.name.endsWith('.js') && entry.name !== 'index.js') {
+      } else if (entry.isFile() && entry.name.endsWith('.js') && entry.name !== 'index.js' && !entry.name.endsWith('.test.js')) {
         const id = entry.name.replace(/\.js$/, '');
         if (seen.has(id)) continue;
         seen.add(id);

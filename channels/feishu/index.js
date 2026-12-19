@@ -1,7 +1,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { sanitizeFileName, safeAtomicWriteFile } = require('../../core/src/utils');
-const { fetchWithTimeout, createKeyedSendQueue } = require('../shared');
+const { fetchWithTimeout, createKeyedSendQueue, resolveBoundAgentId: resolveChannelBoundAgentId } = require('../shared');
 
 function parseFeishuEvent(data, botOpenIdOrOpts = '') {
   const cleanBotOpenId = typeof botOpenIdOrOpts === 'string'
@@ -150,11 +150,7 @@ function createFeishuChannel(coreConfig) {
   }
 
   function resolveBoundAgentId() {
-    if (!agentManagerRef) return '';
-    const all = agentManagerRef.load().filter((a) => Boolean(a.channels?.feishu));
-    const exact = all.find((a) => a.channels.feishu.uid && String(a.channels.feishu.uid) === String(appId));
-    if (exact) return exact.id;
-    return all.length === 1 ? all[0].id : '';
+    return resolveChannelBoundAgentId(agentManagerRef, 'feishu', [appId]);
   }
 
   async function downloadResource(item, destDir, isImage) {

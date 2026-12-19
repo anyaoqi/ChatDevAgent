@@ -1,5 +1,13 @@
+const crypto = require('node:crypto');
 const path = require('node:path');
 const { appendJsonl, plainify, extractExplicitPublicReply, buildQuoteSummary } = require('./utils');
+
+function summarizeTextForLog(text) {
+  const s = String(text ?? '');
+  if (!s) return 'len=0';
+  const hash = crypto.createHash('sha256').update(s, 'utf8').digest('hex').slice(0, 8);
+  return `len=${s.length}#${hash}`;
+}
 
 const STATUS_KEYWORDS = ['/status', '当前状态', '状态'];
 const CLEAR_KEYWORDS = ['/clear', '取消排队', '清空队列'];
@@ -408,7 +416,7 @@ function createEngine({ config, storage, groupManager, agentManager, taskRegistr
   function enqueue(job) {
     const q = getQueue(job.agent, job.channel, job.chatId);
     if (q.pending.length >= config.maxPending) {
-      console.log(`[丢弃] 队列已满（${config.maxPending}），跳过: ${job.question.slice(0, 40)}`);
+      console.log(`[丢弃] 队列已满（${config.maxPending}），跳过 (${summarizeTextForLog(job.question)})`);
       if (config.pushEnabled) {
         const fullTip = `当前排队任务较多（已满 ${config.maxPending} 条），请稍等前面的处理完后再发。`;
         sendViaChannel(job.channel, {
@@ -649,7 +657,7 @@ function createEngine({ config, storage, groupManager, agentManager, taskRegistr
       receiptSent: false,
       receiptError: null,
     });
-    console.log(`[后台回答] ${backgroundAnswer}`);
+    console.log(`[后台回答] (${summarizeTextForLog(backgroundAnswer)})`);
     console.log(`[后台已回推] ${backgroundPushed}${backgroundPushError ? ` (${backgroundPushError})` : ''}`);
     const pushStep = {
       stage: 'push',
@@ -908,7 +916,7 @@ function createEngine({ config, storage, groupManager, agentManager, taskRegistr
 
     if (isSilentReply) {
       suppressed = true;
-      console.log(`[静默] 通道=${channel} 群=${chatId} 命中静默条件，不推群聊${answer ? `: ${answer.slice(0, 80)}` : ''}`);
+      console.log(`[静默] 通道=${channel} 群=${chatId} 命中静默条件，不推群聊${answer ? ` (${summarizeTextForLog(answer)})` : ''}`);
     } else if (answer && config.pushEnabled) {
       const finalPushText = needTextQuoteHeader ? `「回复：${quoteSummary}」\n────────────\n${answer}` : answer;
       try {
@@ -961,10 +969,10 @@ function createEngine({ config, storage, groupManager, agentManager, taskRegistr
     if (error) {
       console.log(`[失败] ${error}`);
     } else if (pushError) {
-      console.log(`[回答] ${answer}`);
+      console.log(`[回答] (${summarizeTextForLog(answer)})`);
       console.log(`[回推失败] ${pushError}`);
     } else {
-      console.log(`[回答] ${answer}`);
+      console.log(`[回答] (${summarizeTextForLog(answer)})`);
       console.log(`[已回推] ${pushed}${config.pushEnabled ? '' : '（PUSH_ENABLED=0，未回推）'}`);
     }
 
@@ -1158,7 +1166,7 @@ function createEngine({ config, storage, groupManager, agentManager, taskRegistr
     const dedupeScope = explicitAgentId || botId || '';
     const gap = storage.duplicateGap(channel, chatId, senderId, dedupeSeed, dedupeScope);
     if (gap !== null) {
-      console.log(`[去重] 通道=${channel} 跳过重复推送（间隔 ${gap}ms）: ${question || ref?.content?.slice(0, 30) || (imgKeyPart ? `[图片 ${imgKeyPart}]` : (fileKeyPart ? `[附件 ${fileKeyPart}]` : '@机器人'))}`);
+      console.log(`[去重] 通道=${channel} 跳过重复推送（间隔 ${gap}ms）(${summarizeTextForLog(question || ref?.content || '')})`);
       return { accepted: false, reason: 'duplicate', gap };
     }
 
@@ -1248,7 +1256,7 @@ function createEngine({ config, storage, groupManager, agentManager, taskRegistr
       // 群聊未 @机器人、也未命中属于当前 Agent 的允许代答人员：只记历史不惊动 Agent
       if (!isInternal && chatType === 'group' && config.requireMention && !mentioned && !delegateTriggered) {
         const summary = [question, okImages.length ? `[${okImages.length}张图]` : '', okFiles.length ? `[${okFiles.length}个附件]` : ''].filter(Boolean).join(' ');
-        console.log(`[历史] 通道=${channel} 群=${chatId} 记录 ${senderName || senderId}: ${summary.slice(0, 60)}`);
+        console.log(`[历史] 通道=${channel} 群=${chatId} 记录 ${senderName || senderId} (${summarizeTextForLog(summary)})`);
         return;
       }
 
@@ -1390,7 +1398,7 @@ function createEngine({ config, storage, groupManager, agentManager, taskRegistr
       }
 
       const quoteSummary = buildQuoteSummary(question, history, okImages, ref, okFiles);
-      console.log(`[收到] 通道=${channel} 群=${chatId} 触发人=${senderName || senderId}${delegateTriggered ? ` 代答对象=${delegate.name || delegate.uid || '-'}` : ''} 问题=${JSON.stringify(effectiveQuestion)}${ref?.content ? ' [带引用]' : ''}${replyMsgId ? ` [rMsgId=${replyMsgId}]` : ''}${okImages.length ? ` 附带${okImages.length}张图` : ''}${okFiles.length ? ` 附带${okFiles.length}个附件` : ''}（${trigger ? `命中「${trigger}」带 ${history.length} 条历史` : '未依赖上下文，不带历史'}）`);
+      console.log(`[收到] 通道=${channel} 群=${chatId} 触发人=${senderName || senderId}${delegateTriggered ? ` 代答对象=${delegate.name || delegate.uid || '-'}` : ''} 问题=${summarizeTextForLog(effectiveQuestion)}${ref?.content ? ' [带引用]' : ''}${replyMsgId ? ` [rMsgId=${replyMsgId}]` : ''}${okImages.length ? ` 附带${okImages.length}张图` : ''}${okFiles.length ? ` 附带${okFiles.length}个附件` : ''}（${trigger ? `命中「${trigger}」带 ${history.length} 条历史` : '未依赖上下文，不带历史'}）`);
 
       enqueue({
         traceId,
