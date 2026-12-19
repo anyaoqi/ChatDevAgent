@@ -1,6 +1,6 @@
 # 泛微 OA 群机器人接口修复说明
 
-环境：`http://192.168.2.241`（E10 私有化部署）
+环境：`http://oa.example.internal`（E10 私有化部署）
 整理日期：2026-12-07
 
 ---
@@ -52,8 +52,8 @@ where api_path = '/api/em/msg/imAbility/conversation/sendMsg';
 
 ### 步骤 2：开放平台应用重新挂载接口
 
-对每个用到这些接口的应用（appKey `f29549787b423433265f5c63ced9ed80`、
-`bfecc84f8673716951bcdc84977eba36`）：
+对每个用到这些接口的应用（appKey `<OA_APP_KEY>`、
+`<MC_APP_KEY>`）：
 
 1. 进入应用管理 → 接口列表
 2. **取消勾选**该接口 → 保存
@@ -89,7 +89,7 @@ INSERT INTO open_api_info (
 ### 开放平台地址
 
 ```
-http://192.168.2.241:20600/papi/openapi
+http://oa.example.internal:20600/papi/openapi
 ```
 
 完整路径 = 开放平台地址 + `api_path`
@@ -98,12 +98,12 @@ http://192.168.2.241:20600/papi/openapi
 
 ```bash
 # 1. 换 code（corpid 必须小写）
-curl -X POST 'http://192.168.2.241:20600/papi/openapi/oauth2/authorize' \
-  -d 'corpid=52966bce2614a345c925fd1c1885709b' \
+curl -X POST 'http://oa.example.internal:20600/papi/openapi/oauth2/authorize' \
+  -d 'corpid=<OA_CORPID>' \
   -d 'response_type=code' -d 'state=test'
 
 # 2. 换 access_token（不支持 client_credentials）
-curl -X POST 'http://192.168.2.241:20600/papi/openapi/oauth2/access_token' \
+curl -X POST 'http://oa.example.internal:20600/papi/openapi/oauth2/access_token' \
   -d 'app_key=<APP_KEY>' -d 'app_secret=<APP_SECRET>' \
   -d 'grant_type=authorization_code' -d 'code=<CODE>'
 ```
@@ -113,28 +113,28 @@ curl -X POST 'http://192.168.2.241:20600/papi/openapi/oauth2/access_token' \
 ### 方式 A：机器人身份发群消息（推荐）
 
 ```
-POST http://192.168.2.241:10600/papi/openapi/api/em/msg/toim/robot/sendMsg?access_token=<TOKEN>
+POST http://oa.example.internal:10600/papi/openapi/api/em/msg/toim/robot/sendMsg?access_token=<TOKEN>
 Content-Type: application/json
 
 {
-  "robotToken": "RenJaCNvI5o27IT_r5yLYgQXH0BeVXA_SmErIZcmxvI=",
+  "robotToken": "<ROBOT_TOKEN_2>",
   "txt": "消息内容"
 }
 ```
 
 机器人 webhook 专用 token：
-`RenJaCNvI5o27IT_r5yLYsDtN8TSz1QP_cN3tCv8gaU=`
-（开启签名校验时需附带 `timestamp` + `sign`，密钥 `ETfc301c6ab5cfd4ea15a38464151fb801`）
+`<ROBOT_TOKEN_1>`
+（开启签名校验时需附带 `timestamp` + `sign`，密钥 `<ROBOT_SIGN_SECRET_2>`）
 
 ### 方式 B：发送群聊消息（可 @ 人、可引用回复）
 
 ```
-POST http://192.168.2.241:10600/papi/openapi/api/em/msg/toim/send/sendGroupMsg?access_token=<TOKEN>
+POST http://oa.example.internal:10600/papi/openapi/api/em/msg/toim/send/sendGroupMsg?access_token=<TOKEN>
 Content-Type: application/json
 
 {
-  "robotToken": "RenJaCNvI5o27IT_r5yLYgQXH0BeVXA_SmErIZcmxvI=",
-  "groupId": "1783932761900000001",
+  "robotToken": "<ROBOT_TOKEN_2>",
+  "groupId": "<GROUP_ID>",
   "txt": "消息内容",
   "rMsgId": "被回复消息ID（可选）",
   "atUsers": [{ "uid": "...", "cid": "..." }]
@@ -144,14 +144,14 @@ Content-Type: application/json
 ### 方式 C：会话发送（不区分单聊/群聊，普通文本）
 
 ```
-POST http://192.168.2.241:10600/papi/openapi/api/em/msg/imAbility/conversation/send?access_token=<TOKEN>
+POST http://oa.example.internal:10600/papi/openapi/api/em/msg/imAbility/conversation/send?access_token=<TOKEN>
 Content-Type: application/json
 
 {
-  "employeeId": "1268626841441894415",
+  "employeeId": "<SENDER_ID>",
   "cid": "10002",
-  "tenantKey": "t8sjbjsg8a",
-  "groups": ["1783932761900000001"],
+  "tenantKey": "<SENDER_TENANT>",
+  "groups": ["<GROUP_ID>"],
   "msgContent": "消息内容",
   "targetType": "2",
   "type": "1"
@@ -168,16 +168,16 @@ Content-Type: application/json
 消息中心发送消息，当前**已经打通**：
 
 ```
-POST http://192.168.2.241:10600/papi/openapi/api/mc/msg/sendMsg?access_token=<TOKEN>
+POST http://oa.example.internal:10600/papi/openapi/api/mc/msg/sendMsg?access_token=<TOKEN>
 Content-Type: application/json
 
 {
   "text": "消息内容",
   "title": "消息标题",
-  "sender": { "tenantKey": "t8sjbjsg8a", "employeeId": 1268626841441894415, "name": "sysadmin" },
+  "sender": { "tenantKey": "<SENDER_TENANT>", "employeeId": <SENDER_ID>, "name": "sysadmin" },
   "eventId": 8,
   "moduleId": 111,
-  "recivers": [{ "employeeId": "1268626841441894415", "tenantKey": "t8sjbjsg8a" }],
+  "recivers": [{ "employeeId": "<SENDER_ID>", "tenantKey": "<SENDER_TENANT>" }],
   "entity": { "id": "业务ID", "name": "事项名称" },
   "channels": [1],
   "outMessage": false,
@@ -186,13 +186,13 @@ Content-Type: application/json
 ```
 
 注意：该接口**只能发给个人**（`recivers` 是人员列表），不能发到群。
-应用 `bfecc84f8673716951bcdc84977eba36` 有此接口权限。
+应用 `<MC_APP_KEY>` 有此接口权限。
 
 ## 五、当前已打通的部分（不依赖上述修复）
 
 机器人「外部回调」接收群消息 → 本地大模型，已全链路验证可用。
 
-- 回调地址：`http://192.168.2.19:17173/callback`
+- 回调地址：`http://<WORKSTATION_IP>:17173/callback`
 - 请求方式：`POST`，`Content-Type: application/json`
 - 校验：请求头 `secret` 明文比对（不是签名）
 - OA 对同一条消息会**并发推送两次**（间隔 7~12ms），`dbgRequestId` 每次不同，
@@ -203,15 +203,15 @@ Content-Type: application/json
 ```json
 {
   "触发内容": "@产品Agent  你好",
-  "触发人": "1268626841441894415",
-  "触发群组": "1783932761900000001",
+  "触发人": "<SENDER_ID>",
+  "触发群组": "<GROUP_ID>",
   "消息来源": 1,
-  "对话人": "1268626841441894415",
-  "@人员列表": ["1796378010700005235"],
-  "消息内容": "{\"dt\":[{\"txt\":{\"v\":\":@1796378010700005235;  你好\"}}],\"scid\":\"1268626837188870150\",...}",
-  "robotToken": "RenJaCNvI5o27IT_r5yLYgQXH0BeVXA_SmErIZcmxvI=",
+  "对话人": "<SENDER_ID>",
+  "@人员列表": ["<ROBOT_UID>"],
+  "消息内容": "{\"dt\":[{\"txt\":{\"v\":\":@<ROBOT_UID>;  你好\"}}],\"scid\":\"<CID>\",...}",
+  "robotToken": "<ROBOT_TOKEN_2>",
   "robotCid": 10002,
-  "robotUid": 1796378010700005235,
+  "robotUid": <ROBOT_UID>,
   "robotName": "产品Agent",
   "dbgRequestId": "6df45676-...",
   "ext": ""
@@ -296,15 +296,15 @@ INSERT INTO ecology10.open_api_info (
 ### 3. 调用格式（`sendGroupMsg`）
 
 ```http
-POST http://192.168.2.241:10600/papi/openapi/api/em/msg/toim/send/sendGroupMsg?access_token=<TOKEN>
+POST http://oa.example.internal:10600/papi/openapi/api/em/msg/toim/send/sendGroupMsg?access_token=<TOKEN>
 Content-Type: application/json
 
 {
   "robotToken": "<来源群 robotToken>",
-  "groupId": "1796724001900000001",
-  "rMsgId": "1796815700500073219",
+  "groupId": "<GROUP_ID>",
+  "rMsgId": "<MSG_ID>",
   "txt": "**已处理完毕**",
   "txtAsMK": 1,
-  "atUsers": [{ "cid": "1268626837188870150", "uid": "1268626841441894415" }]
+  "atUsers": [{ "cid": "<CID>", "uid": "<SENDER_ID>" }]
 }
 ```

@@ -81,8 +81,8 @@ ChatDevAgent/
 │   ├── src/                     #    路由引擎、声明式 Agent 管理、Worktree/锁、需求池、本地 API 与 decoupling.test.js
 │   ├── plugins/                 #    核心可选扩展（trackers/adev、extensions/product-workflow）
 │   ├── index.js / cli.js        #    核心服务入口 & 插件 / 需求池 / 锁 / Worktree 管理 CLI
-│   ├── .env.example / groups.example.json / agents.example.json
-│   ├── data/ / logs/            #    运行时持久化状态 & 日志媒体缓存（gitignore）
+│   ├── config/                  #    统一配置目录（app.json / secrets.env / local.env / agents.json / groups.json / desktop.json，模板见 config/example/）
+│   ├── data/ / logs/ / backups/ #    运行时持久化状态、日志媒体缓存与配置备份（gitignore）
 │   └── start*.bat / scripts/    #    Windows 一键启停与后台守护脚本
 ├── ai/                          # 🤖 三、本地 AI 与 Agent 生态（与核心解耦）
 │   ├── runners/                 #    AI 运行时插件：openbot（默认）/ mira（含 mira.test.js）/ orca / openmausbot
@@ -104,16 +104,17 @@ ChatDevAgent/
 
 ### 2️⃣ 配置环境变量与映射
 
-复制配置模板并按需填写通道凭证、群项目映射与多 Agent 声明（支持 `.env.local` 局部覆盖，配置变更支持热重载）：
+从 `core/config/example/` 复制配置模板到 `core/config/`，按需填写非敏感运行配置（`app.json`）、敏感凭证（`secrets.env`）、多 Agent 绑定（`agents.json`）与群项目映射（`groups.json`），支持 `local.env` 本机覆盖与配置热重载：
 
 ```bash
-cd core
-cp .env.example .env
-cp groups.example.json groups.json
-cp agents.example.json agents.json
+cd core/config
+cp example/app.example.json app.json
+cp example/secrets.example.env secrets.env
+cp example/groups.example.json groups.json
+cp example/agents.example.json agents.json
 ```
 
-> 💡 默认通道为 `weaver-oa`，默认 AI 运行时为 `openbot`，可随时切换为 `mira` / `orca` / `openmausbot` 或在 `core/agents.json` 中按 Agent 混用，详细参数见 [docs/Agent后端切换说明.md](docs/Agent后端切换说明.md)。
+> 💡 如果之前已在 `core/` 或桌面端数据目录使用旧版平铺文件（`.env` / `agents.json` / `groups.json`），运行 `node core/cli.js config migrate --dry-run` 预览拆分计划，确认后执行 `node core/cli.js config migrate` 即可自动备份并迁移到 `config/`（桌面端「系统设置 → 数据与迁移」也支持一键整理）。默认通道为 `weaver-oa`，默认 AI 运行时为 `openbot`，可随时切换为 `mira` / `orca` / `openmausbot` 或在 `config/agents.json` 中按 Agent 混用，详细参数见 [docs/Agent后端切换说明.md](docs/Agent后端切换说明.md)。
 
 ### 3️⃣ 启动核心服务
 
@@ -153,8 +154,11 @@ node core/cli.js req list
 node core/cli.js wt check --task <id>
 node core/cli.js gc [--apply]
 
-# 运行核心单元测试（通道解析、Mira 后台恢复与多选卡片、核心解耦）
-node --test ai/runners/mira.test.js channels/weaver-oa/parser.test.js core/src/decoupling.test.js
+# 运行核心单元测试（通道解析、Mira 后台恢复与多选卡片、核心解耦、配置与分发）
+node --test --test-concurrency=1 ai/runners/mira.test.js channels/weaver-oa/parser.test.js core/src/decoupling.test.js core/src/config-layout.test.js core/src/m1-core.test.js core/src/m2-core.test.js core/src/m3-core.test.js core/src/m4-multiplatform.test.js core/src/m5-distribution.test.js
+
+# 构建与校验 Windows 桌面端安装包（输出至 desktop/release/，已预装多平台通道 SDK 并执行脱敏解包校验）
+cd desktop && npm install && npm run dist:win
 ```
 
 ---
@@ -175,6 +179,9 @@ node --test ai/runners/mira.test.js channels/weaver-oa/parser.test.js core/src/d
 
 | 文档 | 说明 |
 |---|---|
+| [同事快速开始指南](docs/同事快速开始.md) | 面向同事的 Windows 桌面版安装、模板导入、源码迁移、升级回退与诊断包说明 |
+| [平台管理员接入说明](docs/平台管理员接入说明.md) | 泛微 OA、钉钉、飞书、企业微信、微信管理员配置与权限交接指南 |
+| [桌面端建设方案 V2.1](docs/桌面端建设方案.md) | Electron 桌面端工程架构、M1–M5 里程碑与发布检查清单 |
 | [个人 AI 服务器建设方案 V1.0](docs/个人%20AI%20服务器建设方案%20V1.0.md) | 长期演进蓝图与整体架构设计 |
 | [Agent 后端切换说明](docs/Agent后端切换说明.md) | OpenBot / Mira / Orca / OpenMausBot 多后端配置与无缝切换指南 |
 | [多平台通道插件规划](docs/多平台通道插件规划.md) | 泛微 OA、微信、飞书、钉钉、企微通道接口与扩展规范 |
@@ -190,6 +197,7 @@ node --test ai/runners/mira.test.js channels/weaver-oa/parser.test.js core/src/d
 - [x] **Phase 2**：完成 `channels/` ↔ `core/` ↔ `ai/` 三层插件化重构、声明式多 Agent 解耦与 `ai/plugin/` 封装
 - [x] **Phase 3**：全面内置微信 / 飞书 / 钉钉 / 企微多平台通道、4 大 AI 运行时（含 Mira 恢复与卡片交互）及三角色 SOUL 体系
 - [x] **Phase 4**：打通 AgileDev 任务源（`adev`）、产品需求池工作流、自动缺陷巡检与托管 Git Worktree 隔离回收闭环（**`v1.0.0` 里程碑达成**）
+- [x] **Phase 5（Desktop M1–M5）**：完成 Electron Windows 桌面端、多平台长连接/扫码、安全换绑、源码迁移、脱敏团队模板、脱敏诊断包与 NSIS 安装包交付
 
 ---
 
