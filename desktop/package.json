@@ -1,0 +1,89 @@
+{
+  "name": "chatdevagent-desktop",
+  "version": "1.0.0",
+  "private": true,
+  "description": "ChatDevAgent Windows 桌面端",
+  "author": "ChatDevAgent Contributors",
+  "license": "MIT",
+  "main": "main/index.js",
+  "scripts": {
+    "dev:renderer": "vite --port 5173 --strictPort",
+    "build:renderer": "vite build",
+    "build:stage": "node scripts/stage-build.js",
+    "build:verify": "node scripts/verify-package.js",
+    "dist:dir": "npm run build:renderer && npm run build:stage && electron-builder --win dir --publish never && node scripts/verify-package.js --require-unpacked",
+    "dist:win": "npm run build:renderer && npm run build:stage && electron-builder --win nsis --publish never && node scripts/verify-package.js --require-unpacked",
+    "typecheck": "tsc --noEmit",
+    "start": "node scripts/launch-electron.js",
+    "test": "node --test \"main/*.test.js\""
+  },
+  "devDependencies": {
+    "@types/react": "^18.3.18",
+    "@types/react-dom": "^18.3.5",
+    "@vitejs/plugin-react": "^4.3.4",
+    "electron": "^33.3.1",
+    "electron-builder": "^26.18.0",
+    "lucide-react": "^0.469.0",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "typescript": "^5.7.3",
+    "vite": "^6.0.7"
+  },
+  "build": {
+    "appId": "com.chatdevagent.desktop",
+    "productName": "ChatDevAgent",
+    "asar": true,
+    "electronLanguages": [
+      "zh-CN",
+      "en-US"
+    ],
+    "directories": {
+      "output": "release",
+      "buildResources": "build"
+    },
+    "files": [
+      "main/**",
+      "!main/*.test.js",
+      "preload/**",
+      "dist/**",
+      "build/**",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "build-stage/core",
+        "to": "core"
+      },
+      {
+        "from": "build-stage/channels",
+        "to": "channels"
+      },
+      {
+        "from": "build-stage/ai",
+        "to": "ai"
+      }
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build/icon.ico",
+      "artifactName": "ChatDevAgent-Setup-${version}-${arch}.${ext}"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "ChatDevAgent",
+      "uninstallDisplayName": "ChatDevAgent",
+      "deleteAppDataOnUninstall": false
+    }
+  }
+}
