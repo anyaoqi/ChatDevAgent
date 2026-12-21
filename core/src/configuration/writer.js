@@ -651,6 +651,35 @@ function extractWebhookToken(rawUrlOrToken) {
 /**
  * 原子新增或更新 agents.json 中的单条固定绑定连接（保留未知字段、已有密钥、自动备份）
  */
+function clearLearnedOaRobotIdentity(homeDir, agentId) {
+  const cleanId = String(agentId || '').trim();
+  if (!cleanId) return false;
+  const metaFile = path.join(buildHomePaths(homeDir).dataDir, 'oa-runtime-meta.json');
+  if (!fs.existsSync(metaFile)) return false;
+  try {
+    const raw = JSON.parse(fs.readFileSync(metaFile, 'utf8'));
+    if (!raw || typeof raw !== 'object') return false;
+    let changed = false;
+    for (const envMeta of Object.values(raw)) {
+      if (!envMeta || typeof envMeta !== 'object') continue;
+      if (envMeta.robotUids && typeof envMeta.robotUids === 'object' && cleanId in envMeta.robotUids) {
+        delete envMeta.robotUids[cleanId];
+        changed = true;
+      }
+      if (envMeta.robotNames && typeof envMeta.robotNames === 'object' && cleanId in envMeta.robotNames) {
+        delete envMeta.robotNames[cleanId];
+        changed = true;
+      }
+    }
+    if (changed) {
+      atomicWriteFile(metaFile, JSON.stringify(raw, null, 2));
+    }
+    return changed;
+  } catch {
+    return false;
+  }
+}
+
 function upsertAgentConnection(homeDir, input = {}, { expectedMtimeMs, reason = 'connection-upsert' } = {}) {
   const id = String(input.id || '').trim();
   if (!VALID_ID_RE.test(id)) {
@@ -747,6 +776,28 @@ function upsertAgentConnection(homeDir, input = {}, { expectedMtimeMs, reason = 
     }
   }
 
+  // 泛微 OA 后台不直接展示数字机器人 UID；当用户修改了 Webhook 地址/Token 或安全设置（含签名密钥），
+  // 或显式要求重新识别时，自动清空旧 UID 与本地学习缓存，使新机器人可在下次回调时无感自动识别并锁定。
+  const prevSecJson = JSON.stringify(prevChannelCfg.security || null);
+  const nextSecJson = JSON.stringify(nextChannelCfg.security || null);
+  const oaWebhookChanged = platform === 'weaver-oa' && (
+    (Boolean(nextChannelCfg.webhookToken) && String(nextChannelCfg.webhookToken) !== String(prevChannelCfg.webhookToken || ''))
+    || (Boolean(nextChannelCfg.webhookUrl) && String(nextChannelCfg.webhookUrl) !== String(prevChannelCfg.webhookUrl || ''))
+  );
+  const oaSecurityChanged = platform === 'weaver-oa' && (
+    (Boolean(nextChannelCfg.signSecret) && String(nextChannelCfg.signSecret) !== String(prevChannelCfg.signSecret || ''))
+    || (Boolean(input.security) && prevSecJson !== nextSecJson)
+  );
+  const explicitNewUid = input.uid !== undefined
+    && String(input.uid || '').trim() !== ''
+    && String(input.uid || '').trim() !== String(prevChannelCfg.uid || '').trim();
+  const shouldResetOaIdentity = platform === 'weaver-oa'
+    && !explicitNewUid
+    && (Boolean(input.resetRobotIdentity) || oaWebhookChanged || oaSecurityChanged);
+  if (shouldResetOaIdentity) {
+    delete nextChannelCfg.uid;
+  }
+
   // 校验同平台唯一 webhookPath 与唯一 UID；
   // 同时落实 §7.2 约束：非 OA 平台（dingtalk / feishu / wecom / wechat）首版仅接入一套账号，阻止第二条连接覆盖或冲突。
   const singleInstancePlatforms = new Set(['dingtalk', 'feishu', 'wecom', 'wechat']);
@@ -787,6 +838,7 @@ function upsertAgentConnection(homeDir, input = {}, { expectedMtimeMs, reason = 
     }
     const updated = { ...prevChannelCfg, ...patch };
     if (input.security && !input.security.signEnabled) delete updated.signSecret;
+    if (shouldResetOaIdentity) delete updated.uid;
     if (input.robotName !== undefined) {
       const rn = String(input.robotName || '').trim();
       if (rn) {
@@ -921,6 +973,9 @@ function upsertAgentConnection(homeDir, input = {}, { expectedMtimeMs, reason = 
     const backup = createBackupSnapshot(homeDir, [filePath], reason);
     try {
       atomicWriteFile(filePath, JSON.stringify(root, null, 2) + '\n');
+      if (shouldResetOaIdentity) {
+        clearLearnedOaRobotIdentity(homeDir, id);
+      }
       const st = fs.statSync(filePath);
       return {
         ok: true,
@@ -929,6 +984,7 @@ function upsertAgentConnection(homeDir, input = {}, { expectedMtimeMs, reason = 
         mtimeMs: st.mtimeMs,
         backupId: backup ? backup.id : null,
         localTargetChanged,
+        uidResetForRelearn: shouldResetOaIdentity,
         requiresRestart: Boolean(requiresRestart),
       };
     } catch (e) {

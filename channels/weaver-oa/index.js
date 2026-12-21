@@ -271,21 +271,33 @@ function createWeaverOaChannel(coreConfig) {
 
         const inner = parseInner(body);
         const callbackRobotUid = extractRobotUid(raw, body);
-
-        // 校验回调路径绑定的机器人 UID 与回调载荷中的机器人身份一致性（§7.2）
-        if (botCfg.agentId && botCfg.uid && callbackRobotUid && String(botCfg.uid) !== String(callbackRobotUid)) {
-          logSanitizedRequest('rejected_uid_mismatch', req, pathname, {
-            agentId: botCfg.agentId,
-            expectedUid: botCfg.uid,
-            actualUid: callbackRobotUid,
-          });
-          console.log(`[拒绝] 回调路径与机器人身份不一致 route=${pathname} expectedUid=${botCfg.uid} actualUid=${callbackRobotUid}`);
-          ok({ code: 0, msg: 'ignored_uid_mismatch' });
-          return;
-        }
-
         const callbackRobotName = String(body.robotName || body.robot_name || body['机器人名称'] || '').trim();
         const callbackRobotToken = String(body.robotToken || '').trim();
+
+        // 校验回调路径绑定的机器人 UID 与回调载荷中的机器人身份一致性（§7.2）
+        // 若用户已更换新机器人的 Webhook Token 且回调携带的 robotToken 与新配置一致，则自动放行并刷新绑定为新机器人 UID。
+        if (botCfg.agentId && botCfg.uid && callbackRobotUid && String(botCfg.uid) !== String(callbackRobotUid)) {
+          const tokenMatchedNewRobot = Boolean(
+            callbackRobotToken
+            && botCfg.webhookToken
+            && timingSafeSecretEqual(callbackRobotToken, botCfg.webhookToken),
+          );
+          if (tokenMatchedNewRobot) {
+            console.log(`[weaver-oa] 回调 robotToken 与当前配置一致，自动更新机器人 UID (${botCfg.agentId}): ${botCfg.uid} -> ${callbackRobotUid}`);
+            botCfg.uid = callbackRobotUid;
+            syncedIdentityCache.delete(botCfg.agentId);
+          } else {
+            logSanitizedRequest('rejected_uid_mismatch', req, pathname, {
+              agentId: botCfg.agentId,
+              expectedUid: botCfg.uid,
+              actualUid: callbackRobotUid,
+            });
+            console.log(`[拒绝] 回调路径与机器人身份不一致 route=${pathname} expectedUid=${botCfg.uid} actualUid=${callbackRobotUid}`);
+            ok({ code: 0, msg: 'ignored_uid_mismatch' });
+            return;
+          }
+        }
+
         let identitySynced = null;
 
         if (callbackRobotUid || callbackRobotName || pathname) {

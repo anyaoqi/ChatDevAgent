@@ -150,7 +150,7 @@ export function ConnectionWizard({
   const [connName, setConnName] = useState('');
   const [nameTouched, setNameTouched] = useState(false);
   const [robotUid, setRobotUid] = useState('');
-  const uidTouchedRef = useRef(false);
+  const [resetRobotIdentity, setResetRobotIdentity] = useState(false);
   const [webhookPath, setWebhookPath] = useState(() => `/webhook/weaver-oa/${nextAvailableId('oa-bot', existingIds)}`);
   const [publicBaseUrlInput, setPublicBaseUrlInput] = useState(config.system.publicBaseUrl || '');
   const [showCallbackConfig, setShowCallbackConfig] = useState(!config.system.publicBaseUrl);
@@ -255,7 +255,7 @@ export function ConnectionWizard({
       setConnName(preferredName);
       setNameTouched(!editingConnection.draft && Boolean(topName && bindingName && topName !== bindingName));
       setSourceType(editingConnection.sourceType === 'personal' ? 'personal' : 'org');
-      uidTouchedRef.current = false;
+      setResetRobotIdentity(false);
       setRobotUid(binding?.uid || '');
       setWebhookPath(binding?.webhookPath || `/webhook/weaver-oa/${editingConnection.id}`);
       setPublicBaseUrlInput(config.system.publicBaseUrl || '');
@@ -295,7 +295,7 @@ export function ConnectionWizard({
       const defId = nextAvailableId(`${pref}-bot`, existingIds);
       setRolePreset('dev');
       setConnId(defId);
-      uidTouchedRef.current = false;
+      setResetRobotIdentity(false);
       setRobotUid(
         initPlat === 'dingtalk' ? (config.env.DINGTALK_ROBOT_CODE?.value || config.env.DINGTALK_CLIENT_ID?.value || '')
           : initPlat === 'feishu' ? (config.env.FEISHU_APP_ID?.value || '')
@@ -347,7 +347,7 @@ export function ConnectionWizard({
       if (res.ok && res.name && !nameTouchedRef.current) {
         setConnName(res.name);
       }
-      if (res.ok && res.botId && !uidTouchedRef.current) {
+      if (res.ok && res.botId) {
         setRobotUid((cur) => cur || res.botId);
       }
     } catch {
@@ -375,10 +375,10 @@ export function ConnectionWizard({
     if (syncedName && syncedName !== connId.trim() && !nameTouchedRef.current) {
       setConnName((cur) => (cur ? cur : syncedName));
     }
-    if (liveBinding.uid && !uidTouchedRef.current) {
+    if (liveBinding.uid && !resetRobotIdentity) {
       setRobotUid((cur) => cur || liveBinding.uid);
     }
-  }, [open, config.connections, connId, platform]);
+  }, [open, config.connections, connId, platform, resetRobotIdentity]);
 
   const bodyRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -421,7 +421,7 @@ export function ConnectionWizard({
     const nextId = nextAvailableId(`${pref}-bot`, existingIds);
     setConnId(nextId);
     if (nextPlat === 'weaver-oa') setWebhookPath(`/webhook/weaver-oa/${nextId}`);
-    uidTouchedRef.current = false;
+    setResetRobotIdentity(false);
     if (nextPlat === 'dingtalk') setRobotUid(config.env.DINGTALK_ROBOT_CODE?.value || config.env.DINGTALK_CLIENT_ID?.value || '');
     else if (nextPlat === 'feishu') setRobotUid(config.env.FEISHU_APP_ID?.value || '');
     else if (nextPlat === 'wecom') setRobotUid(config.env.WECOM_BOT_ID?.value || '');
@@ -466,6 +466,28 @@ export function ConnectionWizard({
     return result;
   }
 
+  const savedOaBinding = editingConnection?.channelBindings['weaver-oa'];
+  const savedOaSecurity = savedOaBinding?.security;
+  const oaSecurityEdited = Boolean(
+    editingConnection
+    && platform === 'weaver-oa'
+    && (
+      Boolean(oaSignSecret.trim())
+      || (savedOaSecurity && (
+        Boolean(savedOaSecurity.signEnabled) !== Boolean(oaSecurity.signEnabled)
+        || Boolean(savedOaSecurity.keywordEnabled) !== Boolean(oaSecurity.keywordEnabled)
+        || Boolean(savedOaSecurity.ipWhitelistEnabled) !== Boolean(oaSecurity.ipWhitelistEnabled)
+        || JSON.stringify(savedOaSecurity.keywords || []) !== JSON.stringify(oaSecurity.keywords || [])
+        || JSON.stringify(savedOaSecurity.ipWhitelist || []) !== JSON.stringify(oaSecurity.ipWhitelist || [])
+      ))
+    ),
+  );
+  const willAutoRelearnOaRobot = Boolean(
+    editingConnection
+    && platform === 'weaver-oa'
+    && (resetRobotIdentity || Boolean(oaWebhookUrl.trim()) || oaSecurityEdited),
+  );
+
   async function persistConnection({
     asDraft,
     enabledOverride,
@@ -501,7 +523,8 @@ export function ConnectionWizard({
           customName: isCustomName,
           platform,
           sourceType,
-          uid: robotUid.trim(),
+          uid: willAutoRelearnOaRobot ? '' : robotUid.trim(),
+          resetRobotIdentity: willAutoRelearnOaRobot,
           robotName: finalRobotName,
           callbackIp: platform === 'weaver-oa' ? (effectiveIp !== '127.0.0.1' ? effectiveIp : undefined) : undefined,
           webhookPath: platform === 'weaver-oa' ? (webhookPath.trim() || `/webhook/weaver-oa/${connId.trim()}`) : undefined,
@@ -742,37 +765,6 @@ export function ConnectionWizard({
                         maskedSecret={editingConnection?.channelBindings['weaver-oa']?.hasCallbackSecret ? '独立密钥（已保存，安全脱敏）' : (config.env.CALLBACK_SECRET?.present ? config.env.CALLBACK_SECRET.value : undefined)}
                         individual={editingConnection?.channelBindings['weaver-oa']?.hasCallbackSecret}
                       />
-                      <div className="field">
-                        <label>OA 机器人 UID（可选，留空则在首次回调时自动学习）</label>
-                        <div className="row">
-                          <input
-                            aria-label="OA 机器人 UID"
-                            value={robotUid}
-                            onChange={(e) => {
-                              uidTouchedRef.current = true;
-                              setRobotUid(e.target.value);
-                            }}
-                            placeholder="留空自动学习；若在 OA 后台重建或更换了机器人，可在此修改或清空"
-                            className="mono"
-                            style={{ flex: 1 }}
-                          />
-                          {robotUid.trim() && (
-                            <button
-                              type="button"
-                              className="btn btn-sm"
-                              onClick={() => {
-                                uidTouchedRef.current = true;
-                                setRobotUid('');
-                              }}
-                            >
-                              清空重新学习
-                            </button>
-                          )}
-                        </div>
-                        <span className="field-hint">
-                          首次回调成功后将自动锁定此 UID 用于防串线校验；更换 OA 机器人后请更新为新 UID 或点击「清空重新学习」。
-                        </span>
-                      </div>
                       <div className="muted" style={{ fontSize: 12 }}>
                         提示：在 OA 后台配置回调时，请同时配置事件订阅与回调参数（事件类型、触发群组、触发人、消息内容、触发内容、@人员列表、对话人、消息来源），否则 OA 仅推送机器人基础信息无法触发回复。
                       </div>
@@ -844,6 +836,11 @@ export function ConnectionWizard({
                     onChangeSecurity={setOaSecurity}
                     onChangeSignSecret={setOaSignSecret}
                   />
+                  {willAutoRelearnOaRobot && (
+                    <div className="alert info" style={{ padding: '9px 12px', fontSize: 12.5 }}>
+                      已变更 Webhook 或安全设置：保存后将自动重置旧机器人身份，收到下一条群消息或测试消息时自动识别新机器人（无需手动填写机器人 ID）。
+                    </div>
+                  )}
                 </>
               ) : (
                 <div className="card">
@@ -1072,21 +1069,33 @@ export function ConnectionWizard({
                     {platform === 'weaver-oa' && (() => {
                       const liveConn = config.connections.find((c) => c.id === connId.trim());
                       const liveOa = liveConn?.channelBindings['weaver-oa'];
-                      const effectiveUid = robotUid.trim();
+                      const liveUid = willAutoRelearnOaRobot ? '' : (liveOa?.uid || robotUid.trim());
                       const liveName = liveOa?.name || '';
                       return (
                         <div className="switch-row" style={{ padding: '8px 0' }}>
                           <span className="muted">OA 机器人身份</span>
                           <span className="row" style={{ gap: 6 }}>
-                            {effectiveUid ? (
+                            {liveUid ? (
                               <>
-                                <span className="pill ok">{uidTouchedRef.current ? '已手动设置' : '已自动识别'}</span>
+                                <span className="pill ok">已自动识别</span>
                                 <span>{liveName || effectiveName}</span>
-                                <span className="mono muted">ID · {effectiveUid}</span>
+                                <span className="mono muted">ID · {liveUid}</span>
+                                <button
+                                  type="button"
+                                  className="btn btn-xs btn-ghost"
+                                  onClick={() => {
+                                    setResetRobotIdentity(true);
+                                    setRobotUid('');
+                                  }}
+                                >
+                                  重新识别
+                                </button>
                               </>
                             ) : (
                               <span className="muted">
-                                {uidTouchedRef.current ? '已清空 · 保存后将在下次回调时自动重新学习' : '等待首次回调 / 测试消息自动识别'}
+                                {willAutoRelearnOaRobot
+                                  ? '保存后将在收到下条消息时自动识别新机器人'
+                                  : '等待首次回调 / 测试消息自动识别'}
                               </span>
                             )}
                           </span>

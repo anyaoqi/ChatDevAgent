@@ -699,7 +699,7 @@ describe('App 全路由冒烟测试', () => {
     });
   });
 
-  it('编辑泛微 OA 连接时支持修改或清空机器人 UID 以重新学习', async () => {
+  it('编辑泛微 OA 连接修改 Webhook 时自动触发重新识别新机器人（无需手填机器人 ID）', async () => {
     const api = createMockDesktopApi();
     window.chatDevDesktop = api;
 
@@ -714,17 +714,19 @@ describe('App 全路由冒烟测试', () => {
     fireEvent.click(within(screen.getByRole('table')).getByRole('button', { name: '编辑' }));
 
     await waitFor(() => {
-      const dialog = screen.getByRole('dialog');
-      const uidInput = within(dialog).getByLabelText('OA 机器人 UID') as HTMLInputElement;
-      expect(uidInput.value).toBe('bot-1');
+      expect(screen.getByRole('dialog')).toBeTruthy();
     });
 
     const dialog = screen.getByRole('dialog');
-    const uidInput = within(dialog).getByLabelText('OA 机器人 UID') as HTMLInputElement;
-    fireEvent.click(within(dialog).getByRole('button', { name: '清空重新学习' }));
-    expect(uidInput.value).toBe('');
+    expect(within(dialog).queryByLabelText('OA 机器人 UID')).toBeNull();
 
-    fireEvent.change(uidInput, { target: { value: '1797843665700024558' } });
-    expect(uidInput.value).toBe('1797843665700024558');
+    const webhookInput = within(dialog).getByPlaceholderText(/已保存原 Token，留空保持不变/);
+    fireEvent.change(webhookInput, {
+      target: { value: 'https://oa.example.com/webhook/send?token=new_robot_token_9999' },
+    });
+
+    await waitFor(() => {
+      expect(within(dialog).getByText(/保存后将自动重置旧机器人身份/)).toBeTruthy();
+    });
   });
 });

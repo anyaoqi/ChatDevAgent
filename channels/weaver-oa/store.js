@@ -16,12 +16,32 @@ function createOaStore(coreConfig, oaEnv) {
   ]);
 
   let runtimeMetaStore = {};
-  try {
-    const parsed = JSON.parse(fs.readFileSync(runtimeMetaFile, 'utf8'));
-    if (parsed && typeof parsed === 'object') runtimeMetaStore = parsed;
-  } catch { runtimeMetaStore = {}; }
+  let runtimeMetaMtimeMs = 0;
+
+  function loadRuntimeMetaIfChanged() {
+    try {
+      if (!fs.existsSync(runtimeMetaFile)) {
+        if (runtimeMetaMtimeMs !== 0) {
+          runtimeMetaStore = {};
+          runtimeMetaMtimeMs = 0;
+        }
+        return;
+      }
+      const st = fs.statSync(runtimeMetaFile);
+      if (st.mtimeMs === runtimeMetaMtimeMs) return;
+      const parsed = JSON.parse(fs.readFileSync(runtimeMetaFile, 'utf8'));
+      if (parsed && typeof parsed === 'object') {
+        runtimeMetaStore = parsed;
+        runtimeMetaMtimeMs = st.mtimeMs;
+      }
+    } catch {
+      // 保留当前内存缓存
+    }
+  }
+  loadRuntimeMetaIfChanged();
 
   function getEnvMeta() {
+    loadRuntimeMetaIfChanged();
     if (!runtimeMetaStore[envScopeKey] || typeof runtimeMetaStore[envScopeKey] !== 'object') {
       runtimeMetaStore[envScopeKey] = { robotUids: {}, robotNames: {}, robotRoutes: {}, pushUserUid: '', pushTenantKey: '' };
     }
@@ -35,6 +55,7 @@ function createOaStore(coreConfig, oaEnv) {
   function saveRuntimeMeta() {
     try {
       safeAtomicWriteFile(runtimeMetaFile, JSON.stringify(runtimeMetaStore, null, 2));
+      try { runtimeMetaMtimeMs = fs.statSync(runtimeMetaFile).mtimeMs; } catch { /* ignore */ }
     } catch (e) {
       console.error('[ERROR] 写 OA 运行时元数据缓存失败', runtimeMetaFile, e.message);
     }

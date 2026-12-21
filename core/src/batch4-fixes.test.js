@@ -542,3 +542,75 @@ test('engine.js: Mira 后台回推支持静默过滤并触发 afterReply', async
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('upsertAgentConnection: 修改 OA Webhook 或签名密钥时自动清空旧 UID 及 oa-runtime-meta 学习缓存', () => {
+  const { upsertAgentConnection, readConfiguration } = require('./configuration');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cbl-oa-relearn-'));
+  try {
+    // 1. 初始创建带已学习 UID 的 OA 连接并模拟 oa-runtime-meta 缓存
+    const initRes = upsertAgentConnection(dir, {
+      id: 'oa-bot',
+      name: '开发助手',
+      platform: 'weaver-oa',
+      uid: '1797836191700024462',
+      webhookUrl: 'https://oa.example.com/send?token=old_token_1111',
+      signSecret: 'old_sign_secret',
+      localTool: 'mira',
+      localBot: 'dev-agent',
+    });
+    assert.equal(initRes.ok, true);
+
+    const metaFile = path.join(dir, 'data', 'oa-runtime-meta.json');
+    fs.mkdirSync(path.dirname(metaFile), { recursive: true });
+    fs.writeFileSync(metaFile, JSON.stringify({
+      'https://oa.example|corp1': {
+        robotUids: { 'oa-bot': '1797836191700024462', other: '999' },
+        robotNames: { 'oa-bot': '开发助手', other: '其他' },
+      },
+    }), 'utf8');
+
+    // 2. 仅修改新的 Webhook 地址（仍携带旧 uid 字段）-> 自动清空旧 uid 与缓存
+    const upRes = upsertAgentConnection(dir, {
+      id: 'oa-bot',
+      name: '开发助手',
+      platform: 'weaver-oa',
+      uid: '1797836191700024462',
+      webhookUrl: 'https://oa.example.com/send?token=new_token_2222',
+      localTool: 'mira',
+      localBot: 'dev-agent',
+    });
+    assert.equal(upRes.ok, true);
+    assert.equal(upRes.uidResetForRelearn, true);
+
+    const snap = readConfiguration(dir, { includePreviews: false });
+    const conn = snap.connections.find((c) => c.id === 'oa-bot');
+    assert.equal(conn.channelBindings['weaver-oa'].uid, '');
+
+    const metaAfter = JSON.parse(fs.readFileSync(metaFile, 'utf8'));
+    assert.equal(metaAfter['https://oa.example|corp1'].robotUids['oa-bot'], undefined);
+    assert.equal(metaAfter['https://oa.example|corp1'].robotUids.other, '999');
+
+    // 3. robotOnly 模式修改签名密钥也应自动清空旧 uid
+    upsertAgentConnection(dir, {
+      id: 'oa-bot',
+      name: '开发助手',
+      platform: 'weaver-oa',
+      uid: '1797843665700024558',
+      localTool: 'mira',
+      localBot: 'dev-agent',
+    });
+    const robotOnlyRes = upsertAgentConnection(dir, {
+      id: 'oa-bot',
+      platform: 'weaver-oa',
+      robotOnly: true,
+      security: { signEnabled: true, keywordEnabled: false, keywords: [], ipWhitelistEnabled: false, ipWhitelist: [] },
+      signSecret: 'brand_new_sign_secret',
+    });
+    assert.equal(robotOnlyRes.ok, true);
+    assert.equal(robotOnlyRes.uidResetForRelearn, true);
+    const snap2 = readConfiguration(dir, { includePreviews: false });
+    assert.equal(snap2.connections.find((c) => c.id === 'oa-bot').channelBindings['weaver-oa'].uid, '');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
