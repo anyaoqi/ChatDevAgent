@@ -3983,7 +3983,7 @@ select option {
 }
 
 .update-notes-box {
-  max-height: 240px;
+  max-height: 260px;
   overflow-y: auto;
   padding: 12px 14px;
   border-radius: var(--radius-md);
@@ -3992,8 +3992,110 @@ select option {
   font-size: 12.5px;
   line-height: 1.65;
   color: var(--text-primary);
-  white-space: pre-wrap;
   word-break: break-word;
+}
+
+.update-notes-md {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.update-md-h {
+  font-weight: 700;
+  color: var(--text-primary);
+  margin: 4px 0 0;
+  line-height: 1.35;
+}
+
+.update-md-h:first-child {
+  margin-top: 0;
+}
+
+.update-md-h1 {
+  font-size: 15px;
+}
+
+.update-md-h2 {
+  font-size: 14px;
+}
+
+.update-md-h3,
+.update-md-h4 {
+  font-size: 13px;
+  color: var(--accent-text);
+}
+
+.update-md-p {
+  margin: 0;
+  color: var(--text-secondary);
+}
+
+.update-md-list {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.update-md-list li {
+  color: var(--text-primary);
+}
+
+.update-md-list li strong {
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.update-md-subitem {
+  margin-left: 14px;
+  list-style-type: circle;
+  color: var(--text-secondary);
+}
+
+.update-md-code {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--bg-muted);
+  border: 1px solid var(--border);
+  color: var(--text-primary);
+}
+
+.update-md-pre {
+  margin: 2px 0;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--term-bg);
+  color: var(--term-text);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1.5;
+  overflow-x: auto;
+  white-space: pre;
+}
+
+.update-md-quote {
+  margin: 0;
+  padding: 4px 10px;
+  border-left: 3px solid var(--accent-border);
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+}
+
+.update-md-hr {
+  border: 0;
+  border-top: 1px solid var(--border);
+  margin: 4px 0;
+}
+
+.update-md-link {
+  color: var(--info);
+  text-decoration: underline;
+  text-underline-offset: 2px;
 }
 
 .alert.info {

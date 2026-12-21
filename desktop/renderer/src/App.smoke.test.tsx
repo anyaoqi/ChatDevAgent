@@ -607,7 +607,7 @@ describe('App 全路由冒烟测试', () => {
       currentVersion: '1.0.0',
       latestVersion: '1.1.0',
       releaseName: 'v1.1.0',
-      releaseNotes: '### 新增\n- 支持应用内自动检查与下载更新',
+      releaseNotes: '### 新增 (Added)\n- **自动更新**：支持 `SHA256SUMS.txt` 校验并一键升级',
       publishedAt: '2026-12-21T08:00:00Z',
       releaseUrl: 'https://github.com/anyaoqi/ChatDevAgent/releases/tag/v1.1.0',
       changelogUrl: 'https://github.com/anyaoqi/ChatDevAgent/blob/main/CHANGELOG.md',
@@ -638,7 +638,9 @@ describe('App 全路由冒烟测试', () => {
       const dialog = screen.getByRole('dialog');
       expect(within(dialog).getByText('发现新版本')).toBeTruthy();
       expect(within(dialog).getByText('v1.1.0')).toBeTruthy();
-      expect(within(dialog).getByText(/支持应用内自动检查与下载更新/)).toBeTruthy();
+      expect(within(dialog).getByRole('heading', { name: '新增 (Added)' })).toBeTruthy();
+      expect(within(dialog).getByText('自动更新').tagName).toBe('STRONG');
+      expect(within(dialog).getByText('SHA256SUMS.txt').tagName).toBe('CODE');
       expect(within(dialog).getByRole('button', { name: /立即下载更新/ })).toBeTruthy();
     });
   });

@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react';
 import {
   AlertTriangle,
   ArrowRight,
@@ -39,6 +40,160 @@ function formatDate(iso: string): string {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return '';
   return d.toLocaleDateString('zh-CN', { year: 'numeric', month: '2-digit', day: '2-digit' });
+}
+
+function renderInlineMarkdown(text: string, keyPrefix: string): ReactNode[] {
+  const out: ReactNode[] = [];
+  const tokenRe = /`([^`]+)`|\*\*([^*]+)\*\*|\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g;
+  let lastIdx = 0;
+  let match: RegExpExecArray | null;
+  let idx = 0;
+
+  while ((match = tokenRe.exec(text)) !== null) {
+    if (match.index > lastIdx) {
+      out.push(text.slice(lastIdx, match.index));
+    }
+    if (match[1] !== undefined) {
+      out.push(<code key={`${keyPrefix}-c-${idx++}`} className="update-md-code">{match[1]}</code>);
+    } else if (match[2] !== undefined) {
+      out.push(<strong key={`${keyPrefix}-b-${idx++}`}>{match[2]}</strong>);
+    } else if (match[3] !== undefined) {
+      out.push(<span key={`${keyPrefix}-l-${idx++}`} className="update-md-link">{match[3]}</span>);
+    }
+    lastIdx = tokenRe.lastIndex;
+  }
+
+  if (lastIdx < text.length) {
+    out.push(text.slice(lastIdx));
+  }
+  return out;
+}
+
+function ReleaseNotesMarkdown({ content }: { content: string }) {
+  const lines = content.replace(/\r\n/g, '\n').split('\n');
+  const blocks: ReactNode[] = [];
+  let i = 0;
+
+  while (i < lines.length) {
+    const line = lines[i];
+    const trimmed = line.trim();
+
+    if (!trimmed) {
+      i++;
+      continue;
+    }
+
+    if (trimmed.startsWith('```')) {
+      const codeLines: string[] = [];
+      i++;
+      while (i < lines.length && !lines[i].trim().startsWith('```')) {
+        codeLines.push(lines[i]);
+        i++;
+      }
+      if (i < lines.length) i++;
+      blocks.push(
+        <pre key={`code-${i}`} className="update-md-pre">
+          <code>{codeLines.join('\n')}</code>
+        </pre>,
+      );
+      continue;
+    }
+
+    if (/^-{3,}$/.test(trimmed)) {
+      blocks.push(<hr key={`hr-${i}`} className="update-md-hr" />);
+      i++;
+      continue;
+    }
+
+    const headingMatch = /^(#{1,4})\s+(.+)$/.exec(trimmed);
+    if (headingMatch) {
+      const level = headingMatch[1].length;
+      blocks.push(
+        <div key={`h-${i}`} role="heading" aria-level={Math.min(level + 2, 6)} className={`update-md-h update-md-h${level}`}>
+          {renderInlineMarkdown(headingMatch[2].trim(), `h-${i}`)}
+        </div>,
+      );
+      i++;
+      continue;
+    }
+
+    if (trimmed.startsWith('> ')) {
+      const quoteLines: string[] = [];
+      while (i < lines.length && lines[i].trim().startsWith('> ')) {
+        quoteLines.push(lines[i].trim().slice(2));
+        i++;
+      }
+      blocks.push(
+        <blockquote key={`q-${i}`} className="update-md-quote">
+          {renderInlineMarkdown(quoteLines.join(' '), `q-${i}`)}
+        </blockquote>,
+      );
+      continue;
+    }
+
+    if (/^\s*[-*]\s+/.test(line)) {
+      const items: Array<{ indent: number; text: string; lineIdx: number }> = [];
+      while (i < lines.length && /^\s*[-*]\s+/.test(lines[i])) {
+        const m = /^(\s*)[-*]\s+(.+)$/.exec(lines[i]);
+        if (m) items.push({ indent: m[1].length, text: m[2].trim(), lineIdx: i });
+        i++;
+      }
+      blocks.push(
+        <ul key={`ul-${i}`} className="update-md-list">
+          {items.map((item) => (
+            <li
+              key={`li-${item.lineIdx}`}
+              className={item.indent >= 2 ? 'update-md-subitem' : undefined}
+            >
+              {renderInlineMarkdown(item.text, `li-${item.lineIdx}`)}
+            </li>
+          ))}
+        </ul>,
+      );
+      continue;
+    }
+
+    if (/^\s*\d+\.\s+/.test(line)) {
+      const items: Array<{ text: string; lineIdx: number }> = [];
+      while (i < lines.length && /^\s*\d+\.\s+/.test(lines[i])) {
+        const m = /^\s*\d+\.\s+(.+)$/.exec(lines[i]);
+        if (m) items.push({ text: m[1].trim(), lineIdx: i });
+        i++;
+      }
+      blocks.push(
+        <ol key={`ol-${i}`} className="update-md-list ordered">
+          {items.map((item) => (
+            <li key={`oli-${item.lineIdx}`}>
+              {renderInlineMarkdown(item.text, `oli-${item.lineIdx}`)}
+            </li>
+          ))}
+        </ol>,
+      );
+      continue;
+    }
+
+    const paraLines: string[] = [];
+    while (
+      i < lines.length
+      && lines[i].trim()
+      && !lines[i].trim().startsWith('```')
+      && !/^#{1,4}\s+/.test(lines[i].trim())
+      && !/^-{3,}$/.test(lines[i].trim())
+      && !lines[i].trim().startsWith('> ')
+      && !/^\s*[-*]\s+/.test(lines[i])
+      && !/^\s*\d+\.\s+/.test(lines[i])
+    ) {
+      paraLines.push(lines[i].trim());
+      i++;
+    }
+    blocks.push(
+      <p key={`p-${i}`} className="update-md-p">
+        {renderInlineMarkdown(paraLines.join(' '), `p-${i}`)}
+      </p>,
+    );
+  }
+
+  return <div className="update-notes-md">{blocks}</div>;
 }
 
 export function UpdateModal({
@@ -180,7 +335,9 @@ export function UpdateModal({
                 完整更新日志 <ExternalLink size={12} />
               </button>
             </div>
-            <div className="update-notes-box">{state.releaseNotes}</div>
+            <div className="update-notes-box">
+              <ReleaseNotesMarkdown content={state.releaseNotes} />
+            </div>
           </div>
         )}
 
