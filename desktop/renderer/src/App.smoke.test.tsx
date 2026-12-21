@@ -698,4 +698,33 @@ describe('App 全路由冒烟测试', () => {
       expect(screen.getByText(/已是最新版本/)).toBeTruthy();
     });
   });
+
+  it('编辑泛微 OA 连接时支持修改或清空机器人 UID 以重新学习', async () => {
+    const api = createMockDesktopApi();
+    window.chatDevDesktop = api;
+
+    render(<App />);
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /连接管理/ })).toBeTruthy();
+    });
+    fireEvent.click(screen.getByRole('button', { name: /连接管理/ }));
+    await waitFor(() => {
+      expect(within(screen.getByRole('table')).getByRole('button', { name: '编辑' })).toBeTruthy();
+    });
+    fireEvent.click(within(screen.getByRole('table')).getByRole('button', { name: '编辑' }));
+
+    await waitFor(() => {
+      const dialog = screen.getByRole('dialog');
+      const uidInput = within(dialog).getByLabelText('OA 机器人 UID') as HTMLInputElement;
+      expect(uidInput.value).toBe('bot-1');
+    });
+
+    const dialog = screen.getByRole('dialog');
+    const uidInput = within(dialog).getByLabelText('OA 机器人 UID') as HTMLInputElement;
+    fireEvent.click(within(dialog).getByRole('button', { name: '清空重新学习' }));
+    expect(uidInput.value).toBe('');
+
+    fireEvent.change(uidInput, { target: { value: '1797843665700024558' } });
+    expect(uidInput.value).toBe('1797843665700024558');
+  });
 });
