@@ -5,8 +5,9 @@ const { spawn } = require('node:child_process');
 const { EventEmitter } = require('node:events');
 
 const DEFAULT_REPO = 'anyaoqi/ChatDevAgent';
-const CHECK_INTERVAL_MS = 4 * 60 * 60 * 1000;
-const STARTUP_CHECK_DELAY_MS = 8000;
+const CHECK_INTERVAL_MS = 60 * 60 * 1000;
+const STARTUP_CHECK_DELAY_MS = 5000;
+const STALE_CHECK_MS = 15 * 60 * 1000;
 const REQUEST_TIMEOUT_MS = 15000;
 const DOWNLOAD_TIMEOUT_MS = 15 * 60 * 1000;
 const MAX_REDIRECTS = 5;
@@ -155,15 +156,35 @@ async function fetchWithSafeRedirects(rawUrl, options = {}, fetchImpl = globalTh
     if (!isAllowedGithubUrl(currentUrl)) {
       throw new Error(`拦截非受信任的更新源地址：${currentUrl}`);
     }
-    const res = await fetchImpl(currentUrl, {
-      ...options,
-      redirect: 'manual',
-    });
+    let res;
+    try {
+      res = await fetchImpl(currentUrl, {
+        ...options,
+        redirect: 'manual',
+      });
+    } catch (err) {
+      if (/Redirect was cancelled/i.test(String(err?.message || ''))) {
+        // Electron net.fetch 在 redirect: 'manual' 遇 302 时会抛出此错误；
+        // 初始地址已通过 GitHub 官方域名白名单校验，安全回退为 follow 重定向并复核最终 URL。
+        res = await fetchImpl(currentUrl, {
+          ...options,
+          redirect: 'follow',
+        });
+        if (res.url && !isAllowedGithubUrl(res.url)) {
+          throw new Error(`拦截非受信任的重定向目标：${res.url}`);
+        }
+        return res;
+      }
+      throw err;
+    }
     if (res.status >= 300 && res.status < 400) {
       const loc = res.headers?.get?.('location');
       if (!loc) throw new Error(`更新服务器返回无效重定向 (${res.status})`);
       currentUrl = new URL(loc, currentUrl).toString();
       continue;
+    }
+    if (res.url && !isAllowedGithubUrl(res.url)) {
+      throw new Error(`拦截非受信任的重定向目标：${res.url}`);
     }
     return res;
   }
@@ -207,6 +228,7 @@ function createUpdater({
   let checkInFlight = null;
   let downloadInFlight = null;
   let downloadAbortController = null;
+  let lastAttemptAt = 0;
 
   let state = {
     status: 'idle', // 'idle' | 'checking' | 'up-to-date' | 'available' | 'downloading' | 'downloaded' | 'error'
@@ -262,6 +284,7 @@ function createUpdater({
     }
 
     const prevState = { ...state, progress: { ...state.progress } };
+    lastAttemptAt = Date.now();
     setState({
       status: 'checking',
       error: '',
@@ -659,11 +682,20 @@ function createUpdater({
     }
   }
 
+  function checkIfStale(minIntervalMs = STALE_CHECK_MS) {
+    const prefs = typeof getPrefs === 'function' ? (getPrefs() || {}) : {};
+    if (prefs.autoCheckUpdates === false) return;
+    if (checkInFlight || state.status === 'downloading') return;
+    if (Date.now() - lastAttemptAt < minIntervalMs) return;
+    void checkForUpdates({ manual: false });
+  }
+
   return {
     on: (ev, listener) => emitter.on(ev, listener),
     off: (ev, listener) => emitter.off(ev, listener),
     getState: getSnapshot,
     checkForUpdates,
+    checkIfStale,
     downloadUpdate,
     cancelDownload,
     installUpdate,

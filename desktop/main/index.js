@@ -1,7 +1,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
-const { app, dialog, nativeTheme } = require('electron');
+const { app, dialog, nativeTheme, net } = require('electron');
 const {
   resolveRuntimeRoot,
   getCoreDir,
@@ -243,6 +243,7 @@ app.whenReady().then(async () => {
     currentVersion: app.getVersion(),
     updatesDir: path.join(app.getPath('userData'), 'updates'),
     isPackaged: app.isPackaged,
+    fetchImpl: (url, opts) => net.fetch(url, opts),
     getPrefs: () => currentPrefs,
     updatePrefs: (patch) => {
       const next = writeDesktopPrefs(homeCtx.homeDir, patch);
@@ -295,6 +296,10 @@ app.whenReady().then(async () => {
     windowManager.broadcast('desktop:updateState', nextUpdateState);
   });
   updater.startAutoCheck();
+
+  app.on('browser-window-focus', () => {
+    updater?.checkIfStale?.();
+  });
 
   supervisor.on('state', (state) => {
     trayManager.updateMenu(state, currentPrefs);

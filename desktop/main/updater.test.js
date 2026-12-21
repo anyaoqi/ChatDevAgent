@@ -215,3 +215,60 @@ test('updater: SHA-256 校验失败时拒绝保留安装包并报错', async () 
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('updater: 兼容 Electron net.fetch 遇 302 抛出 Redirect was cancelled 时自动安全回退 follow', async () => {
+  const dir = makeTempDir('cbl-updater-redir-');
+  try {
+    const payload = Buffer.from('mock-exe-via-electron-net-fetch');
+    const mockNetFetch = async (url, opts = {}) => {
+      if (url.endsWith('/releases/latest')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            tag_name: 'v1.1.2',
+            name: 'v1.1.2',
+            body: 'fix',
+            html_url: 'https://github.com/anyaoqi/ChatDevAgent/releases/tag/v1.1.2',
+            assets: [
+              {
+                name: 'ChatBotLink-Setup-1.1.2-x64.exe',
+                size: payload.length,
+                browser_download_url: 'https://github.com/anyaoqi/ChatDevAgent/releases/download/v1.1.2/ChatBotLink-Setup-1.1.2-x64.exe',
+              },
+            ],
+          }),
+        };
+      }
+      if (opts.redirect === 'manual') {
+        throw new Error('Redirect was cancelled');
+      }
+      return {
+        ok: true,
+        status: 200,
+        url: 'https://objects.githubusercontent.com/github-production-release-asset/123',
+        headers: new Headers({ 'content-length': String(payload.length) }),
+        arrayBuffer: async () => payload.buffer.slice(payload.byteOffset, payload.byteOffset + payload.byteLength),
+      };
+    };
+
+    const updater = createUpdater({
+      currentVersion: '1.1.1',
+      updatesDir: dir,
+      platform: 'win32',
+      arch: 'x64',
+      fetchImpl: mockNetFetch,
+    });
+
+    const checkRes = await updater.checkForUpdates({ manual: true });
+    assert.equal(checkRes.ok, true);
+    assert.equal(checkRes.hasUpdate, true);
+
+    const dlRes = await updater.downloadUpdate();
+    assert.equal(dlRes.ok, true);
+    assert.equal(dlRes.state.status, 'downloaded');
+    assert.equal(fs.existsSync(dlRes.filePath), true);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
