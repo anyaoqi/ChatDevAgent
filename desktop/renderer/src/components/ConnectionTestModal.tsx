@@ -148,6 +148,18 @@ function buildEventFailureDetail(ev: {
       ],
     };
   }
+  if (ev.stage === 'callback_warning' && ev.reason === 'missing_callback_fields') {
+    return {
+      reasonCode: 'missing_callback_fields',
+      summary: '已收到泛微 OA 回调请求，但报文中缺少事件类型与消息内容，无法触发回复。',
+      detail: ev.summary || '回调地址与 Secret 已联通，但 OA 后台未给该机器人配置完整的回调参数。',
+      hints: [
+        '前往泛微 OA 后台该机器人的「事件/回调参数」设置，补齐事件订阅与消息字段映射。',
+        '建议对照已正常工作的 OA 机器人，确认勾选：事件类型、触发群组、触发人、触发内容、消息内容、@人员列表、对话人、消息来源等参数。',
+        '在 OA 后台保存配置后，重新在群里 @该机器人 测试即可。',
+      ],
+    };
+  }
   if (ev.stage === 'ignored') {
     return {
       reasonCode: 'intake_paused',
@@ -358,9 +370,14 @@ export function ConnectionTestModal({
         return;
       }
     } else {
-      // 未触发 verify_capture 但被核心明确拒绝/暂停的实时事件
+      // 未触发 verify_capture 但被核心明确拒绝/暂停/检测到残缺 OA 回调包的实时事件
       const earlyReject = events.find(
-        (e) => e.stage === 'ignored' || e.stage === 'permission' || (e.stage === 'route' && e.level !== 'info'),
+        (e) => (
+          e.stage === 'ignored'
+          || e.stage === 'permission'
+          || (e.stage === 'route' && e.level !== 'info')
+          || (e.stage === 'callback_warning' && e.reason === 'missing_callback_fields')
+        ),
       );
       if (earlyReject) {
         stopProbeQuietly();
@@ -422,7 +439,7 @@ export function ConnectionTestModal({
         }
       }
       if (runtime.status === 'port_conflict' && runtime.portOwner?.isChatDevAgent) {
-        setProbeError('当前端口被外部 ChatDevAgent 进程占用，桌面端无法直接挂接监听。请先停掉外部进程并在桌面端启动核心服务后再试。');
+        setProbeError('当前端口被外部 ChatBotLink 服务占用，桌面端无法直接挂接监听。请先停掉外部进程并在桌面端启动核心服务后再试。');
         return;
       }
       if (runtime.status !== 'running') {
@@ -589,7 +606,7 @@ export function ConnectionTestModal({
       detail: runtime.status === 'running'
         ? `服务运行中，监听端口 ${port}`
         : externalCore
-          ? `检测到外部 ChatDevAgent 服务正在运行，端口 ${port}`
+          ? `检测到外部 ChatBotLink 服务正在运行，端口 ${port}`
           : '核心服务当前未启动，开始监听时将自动尝试启动',
       ...(runtime.status !== 'running' && !externalCore && runtime.status !== 'starting' ? {
         action: {

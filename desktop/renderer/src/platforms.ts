@@ -96,6 +96,26 @@ export function getPlatformRobotName(conn: ConnectionView, channelId?: string): 
   return conn.channelBindings[channelId || conn.primaryChannel]?.name || conn.name;
 }
 
+/**
+ * 基于最新 config.connections 实时计算绑定到指定本地助手的连接列表（排除草稿未绑定项与指定连接本身），
+ * 避免依赖上一次 discoverTools() 的过期缓存。
+ */
+export function findLocalBotBindings(
+  connections: ConnectionView[],
+  toolId: string,
+  botId: string,
+  excludeConnectionId = '',
+): ConnectionView[] {
+  const cleanTool = String(toolId || '').trim();
+  const cleanBot = String(botId || '').trim();
+  const cleanExclude = String(excludeConnectionId || '').trim();
+  if (!cleanTool || !cleanBot) return [];
+  return (connections || []).filter((c) => {
+    if (!c || (cleanExclude && c.id === cleanExclude)) return false;
+    return c.localTarget?.tool === cleanTool && String(c.localTarget?.botId || '').trim() === cleanBot;
+  });
+}
+
 export function resolveLocalBotDisplay(
   discovered: DiscoveredToolsResult | null | undefined,
   toolId: string,

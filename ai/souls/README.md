@@ -2,7 +2,7 @@
 
 本目录与 `ai/plugin/skills/` 共同构成**工具无关的单一事实来源（Single Source of Truth）**，可在 **Mira / OpenMausBot / Orca / OpenBot / Claude Code / Codex / OpenCode / WorkBuddy** 等任意支持自定义 Agent/Bot 的软件中复用。
 
-`chat-dev-agent` 网关本身只保留通道适配、消息排队与会话路由，并通过 `core/agents.json` 中的声明式字段（`context` / `reply` / `extensions`）控制上下文注入；所有角色定位、业务流程与行为红线均沉淀在本目录与 `skills/` 中，切换底层 AI 软件时只需迁移 `SOUL` + `skills` 并更新 `core/agents.json` 的后端字段即可。
+**ChatBotLink（鹊桥）**网关本身只保留通道适配、消息排队与会话路由，并通过 `core/agents.json` 中的声明式字段（`context` / `reply` / `extensions`）控制上下文注入；所有角色定位、业务流程与行为红线均沉淀在本目录与 `skills/` 中，切换底层 AI 软件时只需迁移 `SOUL` + `skills` 并更新 `core/agents.json` 的后端字段即可。
 
 ---
 

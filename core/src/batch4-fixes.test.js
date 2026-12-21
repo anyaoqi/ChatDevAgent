@@ -222,3 +222,323 @@ test('scheduler.js 与 agile soul 产物校验', () => {
   assert.ok(liteBody.length <= 2000, `agile-lite.md 正文长度应 <= 2000，当前为 ${liteBody.length}`);
   assert.ok(full.includes('共享红线'), 'agile-full.md 应包含 shared/redlines.md');
 });
+
+test('configuration/writer: unbindAgentConnection 释放本地助手保留平台配置，syncLearnedChannelIdentity 遵守 customName', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cda-unbind-test-'));
+  try {
+    const {
+      upsertAgentConnection,
+      unbindAgentConnection,
+      syncLearnedChannelIdentity,
+      readConfiguration,
+    } = require('./configuration');
+
+    const upRes = upsertAgentConnection(dir, {
+      id: 'oa-bot',
+      name: 'oa-bot',
+      customName: false,
+      platform: 'weaver-oa',
+      robotName: '',
+      webhookPath: '/webhook/weaver-oa/oa-bot',
+      webhookToken: 'tok_secret_123456',
+      localTool: 'mira',
+      localBot: 'dev-agent',
+      miraMode: 'chat',
+      enabled: true,
+      draft: false,
+    });
+    assert.equal(upRes.ok, true);
+
+    // 首次回调学习到真实 OA 机器人名称，未自定义时同步更新顶层 name 与渠道 name
+    const syncRes = syncLearnedChannelIdentity(dir, {
+      agentId: 'oa-bot',
+      channel: 'weaver-oa',
+      uid: '1797836191700024462',
+      name: 'OA研发助手',
+      webhookPath: '/webhook/weaver-oa/oa-bot',
+    });
+    assert.equal(syncRes.ok, true);
+    assert.equal(syncRes.changed, true);
+    assert.equal(syncRes.connectionName, 'OA研发助手');
+
+    // 断开关联：清空本地助手绑定并置为草稿，但保留 OA 回调路径与密钥
+    const unbindRes = unbindAgentConnection(dir, 'oa-bot');
+    assert.equal(unbindRes.ok, true);
+    const snapAfterUnbind = readConfiguration(dir, { includePreviews: false });
+    const conn = snapAfterUnbind.connections.find((c) => c.id === 'oa-bot');
+    assert.ok(conn);
+    assert.equal(conn.draft, true);
+    assert.equal(conn.enabled, false);
+    assert.equal(conn.localTarget.botId, '');
+    assert.equal(conn.channelBindings['weaver-oa'].uid, '1797836191700024462');
+    assert.equal(conn.channelBindings['weaver-oa'].hasWebhookToken, true);
+
+    // 用户手动设置自定义展示名称（customName=true）后，自动同步不得覆盖顶层名称
+    const customUp = upsertAgentConnection(dir, {
+      id: 'oa-bot',
+      name: '我的自定义展示名',
+      customName: true,
+      platform: 'weaver-oa',
+      robotName: 'OA研发助手',
+      localTool: 'mira',
+      localBot: 'dev-agent',
+      enabled: true,
+      draft: false,
+    });
+    assert.equal(customUp.ok, true);
+    const syncRes2 = syncLearnedChannelIdentity(dir, {
+      agentId: 'oa-bot',
+      channel: 'weaver-oa',
+      uid: '1797836191700024462',
+      name: 'OA改名后机器人',
+    });
+    assert.equal(syncRes2.ok, true);
+    assert.equal(syncRes2.name, 'OA改名后机器人');
+    assert.equal(syncRes2.connectionName, '我的自定义展示名');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('autofix-patrol/scheduler.js: 提及巡检时注入核心托管状态，且支持常见自然语言状态指令', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cda-patrol-sched-'));
+  const { createRuntimeHost } = require('./plugin-context');
+  const patrolExt = require('../../ai/plugin/skills/autofix-patrol/scripts/scheduler.js');
+  const host = createRuntimeHost();
+  try {
+    const nextRunAt = Date.now() + 10 * 60 * 1000;
+    fs.writeFileSync(
+      path.join(dir, 'autofix-patrol-schedules.json'),
+      JSON.stringify([
+        {
+          channel: 'weaver-oa',
+          chatId: '0',
+          chatType: 'private',
+          agentId: 'oa-bot',
+          enabled: true,
+          intervalMin: 10,
+          allDay: false,
+          extraArgs: '',
+          createdBy: 'tester',
+          updatedAt: Date.now(),
+          lastRunAt: 0,
+          lastFinishedAt: 0,
+          lastStatus: '',
+          lastSummary: '',
+          nextRunAt,
+          meta: { agentId: 'oa-bot' },
+        },
+      ]),
+      'utf8',
+    );
+
+    const scope = host.createScope('ext:autofix-patrol', {
+      config: { dataDir: dir, logDir: dir },
+      onMessage: async () => ({ accepted: true }),
+    });
+    await patrolExt.register(scope);
+
+    // 1. 日常无关问题不注入巡检状态
+    const unrelated = await host.runBeforePrompt('基础提示词', {
+      channel: 'weaver-oa',
+      chatId: '0',
+      chatType: 'private',
+      question: '帮我看下登录接口报错',
+      agent: { id: 'oa-bot' },
+    });
+    assert.equal(unrelated, '基础提示词');
+
+    // 1.5 定时/手动巡检任务自身绝不注入巡检状态（避免把刚置为 inFlight 的本轮误报给 AI 成上一轮仍在执行中）
+    const selfPatrol = await host.runBeforePrompt('基础提示词', {
+      channel: 'weaver-oa',
+      chatId: '0',
+      chatType: 'private',
+      senderId: 'autofix-patrol',
+      question: '使用 autofix-patrol skill 执行一轮敏捷系统缺陷巡检。',
+      agent: { id: 'oa-bot' },
+      meta: { patrolKey: 'weaver-oa|0|oa-bot', internalJob: true },
+    });
+    assert.equal(selfPatrol, '基础提示词');
+
+    // 2. 自然语言询问自动巡检时，自动注入核心托管的真实状态
+    const patrolAsk = await host.runBeforePrompt('基础提示词', {
+      channel: 'weaver-oa',
+      chatId: '0',
+      chatType: 'private',
+      question: '看一下现在自动巡检是否在进行中（每10分钟巡检一次）',
+      agent: { id: 'oa-bot' },
+    });
+    assert.match(patrolAsk, /\[定时巡检状态（ChatBotLink 核心托管）\]/);
+    assert.match(patrolAsk, /已开启/);
+    assert.match(patrolAsk, /每 10 分钟一次/);
+    assert.match(patrolAsk, /切勿因 Mira schedules 或 Claude Cron 为空而回答未开启/);
+
+    // 3. 扩充后的自然语言状态指令直接秒回
+    let replied = '';
+    const hit = await host.runCustomCommand('巡检开了吗', {
+      channel: 'weaver-oa',
+      chatId: '0',
+      chatType: 'private',
+      text: '巡检开了吗',
+      agent: { id: 'oa-bot' },
+      reply: async (txt) => { replied = txt; },
+    });
+    assert.equal(hit, true);
+    assert.match(replied, /当前会话定时巡检状态/);
+    assert.match(replied, /已开启/);
+
+    // 3.5 beforeReply 清洗历史 [PATROL_SILENT]，转为带状态 Emoji 的中文并附下次巡检时间
+    const formattedSilent = await host.runBeforeReply('[PATROL_SILENT] 巡检：无新缺陷（队列 0）', {
+      channel: 'weaver-oa',
+      chatId: '0',
+      delivery: { meta: { patrolKey: 'weaver-oa|0|oa-bot', patrolManual: false } },
+    });
+    assert.ok(!formattedSilent.includes('PATROL_SILENT'), '外发文案不得暴露 PATROL_SILENT');
+    assert.match(formattedSilent, /^✅ 缺陷巡检完成：当前无新增待处理缺陷（队列 0）/);
+    assert.match(formattedSilent, /🕒 下次巡检：\d{2}-\d{2} \d{2}:\d{2}/);
+
+    const formattedOffHours = await host.runBeforeReply('巡检：非工作时段，跳过', {
+      channel: 'weaver-oa',
+      chatId: '0',
+      delivery: { meta: { patrolKey: 'weaver-oa|0|oa-bot', patrolManual: false } },
+    });
+    assert.match(formattedOffHours, /^⏭️ 缺陷巡检跳过：当前不在工作时段/);
+    assert.match(formattedOffHours, /🕒 下次巡检：/);
+
+    const formattedWarn = await host.runBeforeReply('需要你决策：BUG-101 口径待人工确认', {
+      channel: 'weaver-oa',
+      chatId: '0',
+      delivery: { meta: { patrolKey: 'weaver-oa|0|oa-bot', patrolManual: false } },
+    });
+    assert.match(formattedWarn, /^⚠️ 需要你决策/);
+
+    // 4. 通过通用 extensionControl 实时修改单任务时间、启停与删除
+    const upRes = await host.invokeControl('autofix-patrol', 'upsert', {
+      key: 'weaver-oa|0|oa-bot',
+      channel: 'weaver-oa',
+      chatId: '0',
+      chatType: 'private',
+      agentId: 'oa-bot',
+      enabled: true,
+      intervalMin: 20,
+      allDay: false,
+      workStart: '08:30',
+      workEnd: '20:00',
+      weekdaysOnly: false,
+      silentWhenEmpty: true,
+      skipAuthCheck: true,
+    });
+    assert.equal(upRes.ok, true);
+    assert.equal(upRes.item.intervalMin, 20);
+    assert.equal(upRes.item.windowDesc, '每天 08:30–20:00');
+    assert.equal(upRes.item.silentWhenEmpty, true);
+
+    const offRes = await host.invokeControl('autofix-patrol', 'toggle', {
+      key: 'weaver-oa|0|oa-bot',
+      enabled: false,
+    });
+    assert.equal(offRes.ok, true);
+    assert.equal(offRes.item.enabled, false);
+
+    const delRes = await host.invokeControl('autofix-patrol', 'delete', {
+      key: 'weaver-oa|0|oa-bot',
+    });
+    assert.equal(delRes.ok, true);
+    assert.equal(delRes.schedules.length, 0);
+  } finally {
+    await host.disposeAll();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('engine.js: Mira 后台回推支持静默过滤并触发 afterReply', async () => {
+  const { createRuntimeHost } = require('./plugin-context');
+  const dir = makeTmpDir('chatdev-b4-bg-silent-');
+  const host = createRuntimeHost();
+  const sent = [];
+  const afterCalls = [];
+  try {
+    const scope = host.createScope('ext:test-bg', {});
+    scope.on('afterReply', (res) => { afterCalls.push(res); });
+
+    const engine = createEngine({
+      config: {
+        maxPending: 5,
+        maxParallel: 2,
+        requireMention: false,
+        pushEnabled: true,
+        receiptEnabled: false,
+        resetKeywords: [],
+        replyLog: path.join(dir, 'replies.jsonl'),
+        requestLog: path.join(dir, 'requests.jsonl'),
+        logDir: dir,
+      },
+      storage: {
+        duplicateGap: () => null,
+        historyTrigger: () => null,
+        readHistory: () => [],
+        rememberMessage: () => {},
+        currentSession: () => null,
+        claimedSessionIds: () => [],
+        rememberSession: () => {},
+        forgetSession: () => {},
+        reserveSession: () => true,
+        releaseSession: () => {},
+      },
+      groupManager: {
+        isAllowedTriggerUser: () => true,
+        resolveGroupContext: () => ({ resolvedProjects: [], agents: [], projects: [] }),
+        matchDelegates: () => [],
+        isDelegateTriggerAllowed: () => false,
+        recordMember: () => {},
+        rememberGroup: () => {},
+      },
+      agentManager: {
+        load: () => [],
+        resolveAgent: () => ({ ok: true, agent: null }),
+        getById: () => null,
+      },
+      taskRegistry: null,
+      lockManager: { acquire: () => ({ ok: true, release: () => {} }), list: () => [] },
+      promptBuilder: { buildPrompt: () => 'prompt' },
+      backendRunner: { runAgent: async () => ({ ok: true, text: '', silent: true, state: 'told' }) },
+      channelRegistry: {
+        get: () => ({ capabilities: { markdown: true }, sendMessage: async (msg) => { sent.push(msg); return { pushed: true }; } }),
+      },
+      runtimeHost: host,
+    });
+
+    // 1. 命中静默规则时不外发群消息，但触发 afterReply(suppressed=true)
+    const r1 = await engine.deliverBackgroundReply(
+      {
+        channel: 'weaver-oa',
+        chatId: 'g1',
+        meta: { patrolKey: 'k1', silentPattern: '^✅ 缺陷巡检完成：当前无新增待处理缺陷' },
+      },
+      { text: '✅ 缺陷巡检完成：当前无新增待处理缺陷（队列 0）', state: 'done' },
+    );
+    assert.equal(r1.pushed, false);
+    assert.equal(r1.suppressed, true);
+    assert.equal(sent.length, 0);
+    assert.equal(afterCalls.length, 1);
+    assert.equal(afterCalls[0].suppressed, true);
+
+    // 2. 未开启静默时正常外发并触发 afterReply(pushed=true)
+    const r2 = await engine.deliverBackgroundReply(
+      {
+        channel: 'weaver-oa',
+        chatId: 'g1',
+        meta: { patrolKey: 'k1', silentPattern: '' },
+      },
+      { text: '✅ 缺陷巡检完成：当前无新增待处理缺陷（队列 0）\n🕒 下次巡检：12-21 16:40', state: 'done' },
+    );
+    assert.equal(r2.pushed, true);
+    assert.equal(r2.suppressed, false);
+    assert.equal(sent.length, 1);
+    assert.equal(afterCalls.length, 2);
+    assert.equal(afterCalls[1].pushed, true);
+  } finally {
+    await host.disposeAll();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

@@ -52,7 +52,8 @@ allowed-tools:
 - **默认不抢占日常开发**：日常单条需求或单条缺陷修复继续走标准开发流程（如 `wt_open` 托管 Worktree）；仅在用户明确点名巡检或 `autofix-patrol` 时启用本 Skill。
 - **工作区自动定位**：优先从消息上下文的 `[所属项目]` 仓库路径（或 `project-workspace-map`）推导目标项目目录作为 `--workspace`，避免在错误的根目录执行 `context.mjs`。
 - **Git 隔离边界**：若当前 Agent 规范要求 Worktree 隔离（禁止改动原始仓库），优先采用独立 Worktree（如 `--worktree` 或 `wt_open`）；仅在用户明确允许或本工作区无并发冲突时操作主工作区。
-- **无 `CronCreate` 时的平滑降级**：若当前后端不提供 `CronCreate / CronDelete / CronList` 工具，收到「开启巡检」时不要强行报错——先立即执行一轮巡检并汇总结果，再简短说明当前机器人环境不支持内置 Cron（如需定时轮询可改用支持定时任务的端或外部调度）。
+- **宿主托管定时巡检优先**：当通过 ChatBotLink（鹊桥）运行且上下文包含 `[定时巡检状态（ChatBotLink 核心托管）]` 时，定时排期由核心扩展 `autofix-patrol` 直接托管（持久化在核心数据目录 `autofix-patrol-schedules.json`），不依赖 Mira schedules 或 Claude `CronList`。回答「是否已开启定时巡检 / 巡检状态」时必须以该上下文块为准，**切勿因 Mira schedules 或 Claude Cron 列表为空而误判未开启**。
+- **无 `CronCreate` 时的平滑降级**：若不在 ChatBotLink 核心托管模式下，且当前后端不提供 `CronCreate / CronDelete / CronList` 工具，收到「开启巡检」时不要强行报错——先立即执行一轮巡检并汇总结果，再简短说明当前机器人环境不支持内置 Cron（如需定时轮询可改用支持定时任务的端或外部调度）。
 - **群回复风格**：在外部客户群回复时遵循 `oa-group-reply`（简短通俗中文，不暴露分支名、commit、本地路径）；在内部研发群或用户明确要求巡检详情时输出 `references/reporting.md` 完整汇总。
 
 ## 2. 硬红线（只有这些）
@@ -78,7 +79,7 @@ allowed-tools:
 | 一轮处理数量 | 队列前 N 个 | 可一次只处理一个 |
 | worktree | 主工作区 | 用户明确要求时除外 |
 
-cron 触发且在时段外 → 写 `lastPollAt`，回一行「非工作时段，跳过」；用户手动说「恢复」「跑一轮」→ 立即执行。
+cron 触发且在时段外 → 写 `lastPollAt`，回一行「⏭️ 缺陷巡检跳过：当前不在工作时段」；用户手动说「恢复」「跑一轮」→ 立即执行。
 
 ## 4. 一轮的最短路径
 
@@ -147,7 +148,7 @@ node "<skill>/scripts/state.mjs" unlock  --workspace "<workspace>"
 
 ```text
 使用 autofix-patrol skill，对工作区 <workspace> 执行一轮巡检。
-无新缺陷时只回一行「巡检：无新缺陷（队列 0）」；不要解释流程。
+无新缺陷时只回一行「✅ 缺陷巡检完成：当前无新增待处理缺陷（队列 0）」；不要解释流程，也不要输出内部英文标记。
 ```
 
 ## 7. 参考文件

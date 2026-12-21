@@ -252,7 +252,20 @@ function inspectConnectionTestLogs({
     }
   }
 
-  const acceptedReqs = reqEntries.filter((e) => e.stage === 'accepted' || (!e.stage && e.bodyJson));
+  const isIncompleteOaReq = (e) => (
+    e.stage === 'missing_callback_fields'
+    || (
+      e.stage === 'accepted'
+      && (e.channel === 'weaver-oa' || targetChannel === 'weaver-oa')
+      && (e.eventType === null || e.eventType === undefined || e.eventType === '')
+      && !e.chatId
+      && !e.senderId
+      && Number(e.bodyBytes || 0) > 0
+      && Number(e.bodyBytes || 0) < 400
+    )
+  );
+  const incompleteReqs = reqEntries.filter(isIncompleteOaReq);
+  const acceptedReqs = reqEntries.filter((e) => !isIncompleteOaReq(e) && (e.stage === 'accepted' || (!e.stage && e.bodyJson)));
   for (const req of acceptedReqs) {
     if (req._ts > 0) inboundTimestamps.push(req._ts);
     if (!latestCapture) {
@@ -479,7 +492,33 @@ function inspectConnectionTestLogs({
     };
   }
 
-  // 7. 检查 OA 回调在入口层被拒绝的日志
+  // 7. 检查 OA 回调参数缺失（仅推来机器人基础元信息，缺少事件类型与消息内容）或入口层被拒绝的日志
+  const missingFieldsEvent = [...matchedEvents].reverse().find(
+    (ev) => ev.stage === 'callback_warning' && ev.reason === 'missing_callback_fields',
+  );
+  const missingFieldsReq = incompleteReqs.length ? incompleteReqs[incompleteReqs.length - 1] : null;
+  if (!receivedMessage && (missingFieldsEvent || missingFieldsReq)) {
+    const botLabel = missingFieldsReq?.robotName || targetAgentId || 'OA 机器人';
+    const keysHint = Array.isArray(missingFieldsReq?.bodyKeys) && missingFieldsReq.bodyKeys.length
+      ? `（仅收到字段：${missingFieldsReq.bodyKeys.join(', ')}）`
+      : (missingFieldsReq?.bodyBytes ? `（仅收到 ${missingFieldsReq.bodyBytes} 字节基础信息，无事件类型与群消息体）` : '');
+    return {
+      status: 'failed',
+      reasonCode: 'missing_callback_fields',
+      receivedMessage: false,
+      repliedToGroup: false,
+      summary: `已收到 ${botLabel} 的 OA 回调，但报文中缺少事件类型与消息内容，无法触发回复。`,
+      detail: missingFieldsEvent?.summary || `回调地址与 Secret 已联通，但泛微 OA 后台尚未给该机器人配置完整的回调参数${keysHint}。`,
+      hints: [
+        '前往泛微 OA 后台该机器人的「事件/回调参数」设置，补齐事件订阅与消息字段映射。',
+        '建议对照已正常工作的 OA 机器人，确认勾选：事件类型、触发群组、触发人、触发内容、消息内容、@人员列表、对话人、消息来源等参数。',
+        '在 OA 后台保存配置后，重新在群里 @该机器人 测试即可。',
+      ],
+      capture: null,
+      checkedSources,
+    };
+  }
+
   const rejectedReq = [...reqEntries].reverse().find((e) => (
     e.stage === 'rejected_secret'
     || e.stage === 'rejected_uid_mismatch'

@@ -18,6 +18,7 @@ const { CoreSupervisor } = require('./core-supervisor');
 const { createTrayManager } = require('./tray');
 const { createWindowManager } = require('./window');
 const { createIpcHandlers } = require('./ipc-handlers');
+const { createUpdater } = require('./updater');
 
 const REPO_ROOT = resolveRuntimeRoot();
 const CORE_DIR = getCoreDir();
@@ -34,9 +35,10 @@ const homeCtx = resolveHomeContext({
 });
 
 // 按数据目录隔离 Electron userData 与单实例锁，避免不同数据目录互相冲突，也防止同一数据目录双开写入
+// APP_USER_MODEL_ID 与 userData 目录名沿用旧标识以保障覆盖升级与既有本机配置平滑兼容
 const APP_USER_MODEL_ID = 'com.chatdevagent.desktop';
 const homeHash = crypto.createHash('sha1').update(homeCtx.homeDir.toLowerCase()).digest('hex').slice(0, 10);
-app.setName('ChatDevAgent');
+app.setName('ChatBotLink');
 if (process.platform === 'win32') {
   app.setAppUserModelId(APP_USER_MODEL_ID);
 }
@@ -53,6 +55,7 @@ let finalQuitReady = false;
 let windowManager = null;
 let trayManager = null;
 let supervisor = null;
+let updater = null;
 
 function formatWindowsCliArg(val) {
   const s = String(val || '');
@@ -82,66 +85,75 @@ async function showDesktopDialog(opts) {
   return dialog.showMessageBox(opts);
 }
 
-async function quitSafely() {
-  if (isQuitting) return;
-  isQuitting = true;
-
+async function stopCoreForShutdown(reasonPrefix = 'app_quit') {
   if (supervisor && ['running', 'starting', 'draining', 'restarting'].includes(supervisor.status)) {
     const snap = supervisor.snapshot;
     const activeCount = (snap?.queue?.runningCount || 0) + (snap?.queue?.pendingCount || 0);
     if (activeCount > 0) {
       const choice = await showDesktopDialog({
         type: 'warning',
-        title: '确认安全退出',
+        title: reasonPrefix === 'update_install' ? '确认停止服务并安装更新' : '确认安全退出',
         message: `当前仍有 ${activeCount} 项运行中或排队中的处理任务。`,
-        detail: '选择「等待排空并退出」将暂停接收新消息并等待当前任务结束；选择「取消」将保持后台运行。',
-        buttons: ['等待排空并退出', '取消'],
+        detail: reasonPrefix === 'update_install'
+          ? '选择「等待排空并安装」将暂停接收新消息并等待当前任务结束，再启动新版安装程序；选择「取消」将稍后更新。'
+          : '选择「等待排空并退出」将暂停接收新消息并等待当前任务结束；选择「取消」将保持后台运行。',
+        buttons: [reasonPrefix === 'update_install' ? '等待排空并安装' : '等待排空并退出', '取消'],
         defaultId: 0,
         cancelId: 1,
       });
       if (choice.response !== 0) {
-        isQuitting = false;
-        return;
+        return false;
       }
     }
-    const stopRes = await supervisor.stop({ reason: 'app_quit', timeoutMs: 10000, force: false });
+    const stopRes = await supervisor.stop({ reason: reasonPrefix, timeoutMs: 10000, force: false });
     if (!stopRes.ok) {
       const choice = await showDesktopDialog({
         type: 'warning',
         title: '核心服务仍在排空',
         message: stopRes.error || '核心进程尚未在超时时间内退出。',
-        buttons: ['继续等待', '强制结束受管核心并退出', '取消退出'],
+        buttons: ['继续等待', '强制结束受管核心并继续', '取消'],
         defaultId: 0,
         cancelId: 2,
       });
       if (choice.response === 2) {
-        isQuitting = false;
-        return;
+        return false;
       }
       if (choice.response === 0) {
-        const secondStop = await supervisor.stop({ reason: 'app_quit_wait', timeoutMs: 20000, force: false });
+        const secondStop = await supervisor.stop({ reason: `${reasonPrefix}_wait`, timeoutMs: 20000, force: false });
         if (!secondStop.ok) {
           const finalChoice = await showDesktopDialog({
             type: 'warning',
             title: '核心服务仍未完成退出',
-            message: secondStop.error || '二次等待排空仍未完成，是否强制结束受管核心进程并退出？',
-            buttons: ['强制结束并退出', '取消退出'],
+            message: secondStop.error || '二次等待排空仍未完成，是否强制结束受管核心进程？',
+            buttons: ['强制结束并继续', '取消'],
             defaultId: 0,
             cancelId: 1,
           });
           if (finalChoice.response !== 0) {
-            isQuitting = false;
-            return;
+            return false;
           }
-          await supervisor.stop({ reason: 'app_quit_force', timeoutMs: 2000, force: true });
+          await supervisor.stop({ reason: `${reasonPrefix}_force`, timeoutMs: 2000, force: true });
         }
       } else {
-        await supervisor.stop({ reason: 'app_quit_force', timeoutMs: 2000, force: true });
+        await supervisor.stop({ reason: `${reasonPrefix}_force`, timeoutMs: 2000, force: true });
       }
     }
   }
+  return true;
+}
+
+async function quitSafely() {
+  if (isQuitting) return;
+  isQuitting = true;
+
+  const stopped = await stopCoreForShutdown('app_quit');
+  if (!stopped) {
+    isQuitting = false;
+    return;
+  }
 
   finalQuitReady = true;
+  if (updater) updater.stopAutoCheck();
   if (trayManager) trayManager.destroy();
   app.quit();
 }
@@ -227,10 +239,40 @@ app.whenReady().then(async () => {
     onQuitSafely: () => { void quitSafely(); },
   });
 
+  updater = createUpdater({
+    currentVersion: app.getVersion(),
+    updatesDir: path.join(app.getPath('userData'), 'updates'),
+    isPackaged: app.isPackaged,
+    getPrefs: () => currentPrefs,
+    updatePrefs: (patch) => {
+      const next = writeDesktopPrefs(homeCtx.homeDir, patch);
+      currentPrefs = next;
+      windowManager?.broadcast?.('desktop:prefsChanged', next);
+      return next;
+    },
+    onBeforeInstallQuit: async () => {
+      if (isQuitting) return false;
+      isQuitting = true;
+      const stopped = await stopCoreForShutdown('update_install');
+      if (!stopped) {
+        isQuitting = false;
+        return false;
+      }
+      return true;
+    },
+    onAfterInstallLaunched: () => {
+      finalQuitReady = true;
+      updater?.stopAutoCheck();
+      if (trayManager) trayManager.destroy();
+      app.quit();
+    },
+  });
+
   createIpcHandlers({
     homeCtx,
     supervisor,
     windowManager,
+    updater,
     rendererIndexHtml: RENDERER_INDEX,
     devServerUrl: DEV_SERVER_URL,
     onPrefsChanged: (nextPrefs) => {
@@ -242,9 +284,17 @@ app.whenReady().then(async () => {
       }
       trayManager.updateMenu(supervisor.getState(), nextPrefs);
       windowManager.broadcast('desktop:prefsChanged', nextPrefs);
+      if (updater) {
+        windowManager.broadcast('desktop:updateState', updater.getState());
+      }
     },
     onQuitSafely: quitSafely,
   });
+
+  updater.on('state', (nextUpdateState) => {
+    windowManager.broadcast('desktop:updateState', nextUpdateState);
+  });
+  updater.startAutoCheck();
 
   supervisor.on('state', (state) => {
     trayManager.updateMenu(state, currentPrefs);

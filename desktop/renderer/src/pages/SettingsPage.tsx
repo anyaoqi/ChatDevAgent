@@ -2,9 +2,13 @@ import { normalizePublicBaseUrl, PLATFORM_LABELS, toolNames } from '../platforms
 import { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowRight,
+  ArrowUp,
   CheckCircle2,
+  ClipboardList,
   Database,
   Download,
+  ExternalLink,
   FolderOpen,
   History,
   Monitor,
@@ -13,6 +17,7 @@ import {
   Palette,
   Network,
   Puzzle,
+  Radar,
   Radio,
   Cpu,
   RefreshCw,
@@ -23,15 +28,18 @@ import {
   Sliders,
   Trash2,
   Upload,
+  Wrench,
 } from 'lucide-react';
 import type {
   AdevTestResult,
+  AppUpdateState,
   BackupManifest,
   ConfigurationSnapshot,
   DesktopPrefs,
   DiscoveredToolsResult,
   LayoutMigrationPreview,
   LegacyPreviewResult,
+  NavRoute,
   SupervisorState,
   TeamTemplateData,
   TemplateImportPreview,
@@ -54,6 +62,11 @@ interface SettingsPageProps {
   desktopPrefs: DesktopPrefs;
   backups: BackupManifest[];
   repoRoot: string;
+  appVersion?: string;
+  updateState?: AppUpdateState | null;
+  onCheckUpdates?: () => void;
+  onOpenUpdateModal?: () => void;
+  onOpenChangelog?: () => void;
   isPackaged?: boolean;
   discovered?: DiscoveredToolsResult | null;
   legacyFocusSeq?: number;
@@ -68,18 +81,12 @@ interface SettingsPageProps {
   }) => void;
   onPrefsUpdated: (next: DesktopPrefs) => void;
   onOpenKnownPath: (key: 'home' | 'config' | 'data' | 'logs' | 'backups' | 'mcp') => void;
+  onNavigate?: (route: NavRoute, subTab?: string) => void;
+  patrolSummary?: { total: number; active: number };
   onReloadAll: () => void;
 }
 
 const PORT_PRESETS = ['17173', '17174', '17175', '17180'];
-
-const EXTENSION_OPTIONS = [
-  { id: 'product-workflow', label: '产品需求管理', desc: '产品助手需求池上下文与 /reqs 指令' },
-  { id: 'autofix-patrol', label: '缺陷巡检', desc: '敏捷系统定时巡检与群控开关' },
-];
-const TRACKER_OPTIONS = [
-  { id: 'adev', label: '敏捷系统 adev', desc: '连接 adev-cli 查询缺陷与派发任务' },
-];
 
 function withCurrentOption(presets: string[], current: string, format: (v: string) => string) {
   const opts = presets.map((v) => ({ value: v, label: format(v) }));
@@ -125,6 +132,8 @@ function getEffectiveEnvFrom(cfg: ConfigurationSnapshot, key: string): string {
     case 'PUSH_ENABLED': return cfg.system.pushEnabled ? '1' : '0';
     case 'REQUIRE_MENTION': return cfg.system.requireMention ? '1' : '0';
     case 'PATROL_DEFAULT_INTERVAL_MIN': return cfg.env[key]?.value || '10';
+    case 'PATROL_WORK_START': return cfg.env[key]?.value || '09:30';
+    case 'PATROL_WORK_END': return cfg.env[key]?.value || '18:30';
     case 'PATROL_WEEKDAYS_ONLY': return cfg.env[key]?.value !== '0' ? '1' : '0';
     case 'PRODUCT_REPLY_MAX_CHARS': return cfg.env[key]?.value || '200';
     default: return cfg.env[key]?.value ?? '';
@@ -139,6 +148,11 @@ export function SettingsPage({
   desktopPrefs,
   backups,
   repoRoot,
+  appVersion = '',
+  updateState = null,
+  onCheckUpdates,
+  onOpenUpdateModal,
+  onOpenChangelog,
   isPackaged = false,
   discovered = null,
   legacyFocusSeq = 0,
@@ -149,6 +163,8 @@ export function SettingsPage({
   onConfigUpdated,
   onPrefsUpdated,
   onOpenKnownPath,
+  onNavigate,
+  patrolSummary,
   onReloadAll,
 }: SettingsPageProps) {
   const activeTab: SettingsTab = tab === 'legacy' ? 'data' : tab;
@@ -207,6 +223,8 @@ export function SettingsPage({
 
   // 扩展参数与 adev 连通检测（M3）
   const [patrolInterval, setPatrolInterval] = useState(config.env.PATROL_DEFAULT_INTERVAL_MIN?.value || '10');
+  const [patrolWorkStart, setPatrolWorkStart] = useState(config.env.PATROL_WORK_START?.value || '09:30');
+  const [patrolWorkEnd, setPatrolWorkEnd] = useState(config.env.PATROL_WORK_END?.value || '18:30');
   const [patrolWeekdaysOnly, setPatrolWeekdaysOnly] = useState(config.env.PATROL_WEEKDAYS_ONLY?.value !== '0');
   const [productReplyMaxChars, setProductReplyMaxChars] = useState(config.env.PRODUCT_REPLY_MAX_CHARS?.value || '200');
   const [adevTesting, setAdevTesting] = useState(false);
@@ -289,6 +307,8 @@ export function SettingsPage({
     setAgentMaxConcurrent(String(nextCfg.system.agentMaxConcurrent));
     setConflictStrategy(nextCfg.system.conflictStrategy);
     setPatrolInterval(nextCfg.env.PATROL_DEFAULT_INTERVAL_MIN?.value || '10');
+    setPatrolWorkStart(nextCfg.env.PATROL_WORK_START?.value || '09:30');
+    setPatrolWorkEnd(nextCfg.env.PATROL_WORK_END?.value || '18:30');
     setPatrolWeekdaysOnly(nextCfg.env.PATROL_WEEKDAYS_ONLY?.value !== '0');
     setProductReplyMaxChars(nextCfg.env.PRODUCT_REPLY_MAX_CHARS?.value || '200');
   }
@@ -482,7 +502,7 @@ export function SettingsPage({
       } else {
         const o = res.owner;
         setPortProbeText(
-          `端口 ${res.port} 已被占用（PID=${o?.pid ?? '未知'}，进程=${o?.processName || '未知'}${o?.isChatDevAgent ? '，识别为已有 ChatDevAgent 实例' : ''}）。点击上方推荐端口一键切换即可。`,
+          `端口 ${res.port} 已被占用（PID=${o?.pid ?? '未知'}，进程=${o?.processName || '未知'}${o?.isChatDevAgent ? '，识别为已有 ChatBotLink / 旧版实例' : ''}）。点击上方推荐端口一键切换即可。`,
         );
       }
     } catch (e) {
@@ -647,7 +667,7 @@ export function SettingsPage({
   async function handlePickLegacyDir() {
     try {
       const res = await window.chatDevDesktop.pickDirectory({
-        title: '选择旧版 ChatDevAgent 项目根目录或 core/ 目录',
+        title: '选择 ChatBotLink / 旧版 ChatDevAgent 项目根目录或 core/ 目录',
         defaultPath: legacyDir || (isPackaged ? undefined : repoRoot),
       });
       if (!res.canceled && res.path) {
@@ -1204,151 +1224,281 @@ export function SettingsPage({
           </div>
         )}
 
-        {/* 模块 3：扩展与任务源（全部点选，告别手敲逗号字符串） */}
-        {activeTab === 'modules' && (
-          <div className="card">
-            <div className="card-header">
-              <div className="row">
-                <h3 className="card-title"><Puzzle size={15} /> 扩展与任务源</h3>
-                {renderAutoSaveBadge()}
-              </div>
-            </div>
-            <div className="card-body stack">
-              <div className="stack-sm">
-                <div style={{ fontWeight: 600 }}>功能扩展</div>
-                <div className="grid-2">
-                  {EXTENSION_OPTIONS.map((ext) => {
-                    const isOn = selectedExtensions.includes(ext.id);
-                    return (
-                      <OptionCard
-                        key={ext.id}
-                        selected={isOn}
-                        title={ext.label}
-                        badge={isOn ? <span className="pill ok">已开启</span> : <span className="pill">未开启</span>}
-                        description={ext.desc}
-                        onClick={() => {
-                          const next = isOn
-                            ? selectedExtensions.filter((x) => x !== ext.id)
-                            : [...selectedExtensions, ext.id];
-                          setSelectedExtensions(next);
-                          void queueAutoSave({ EXTENSIONS: next.join(',') }, { tab: 'modules', reason: 'settings-modules-save' });
-                        }}
-                      />
-                    );
-                  })}
+        {/* 模块 3：扩展与任务源（分模块独立卡片：任务源 / 缺陷巡检 / 产品需求管理） */}
+        {activeTab === 'modules' && (() => {
+          const adevOn = selectedTrackers.includes('adev');
+          const patrolOn = selectedExtensions.includes('autofix-patrol');
+          const productOn = selectedExtensions.includes('product-workflow');
+
+          const toggleExtension = (extId: string, enable: boolean) => {
+            const next = enable
+              ? (selectedExtensions.includes(extId) ? selectedExtensions : [...selectedExtensions, extId])
+              : selectedExtensions.filter((x) => x !== extId);
+            setSelectedExtensions(next);
+            void queueAutoSave({ EXTENSIONS: next.join(',') }, { tab: 'modules', reason: 'settings-modules-save' });
+          };
+
+          const toggleTracker = (trId: string, enable: boolean) => {
+            const next = enable
+              ? (selectedTrackers.includes(trId) ? selectedTrackers : [...selectedTrackers, trId])
+              : selectedTrackers.filter((x) => x !== trId);
+            setSelectedTrackers(next);
+            void queueAutoSave({ TRACKERS: next.join(',') }, { tab: 'modules', reason: 'settings-modules-save' });
+          };
+
+          const commitPatrolInterval = (rawVal: string) => {
+            const n = Number(String(rawVal || '').trim());
+            if (!Number.isInteger(n) || n < 3 || n > 180) {
+              setSaveFeedback({ kind: 'warn', text: '默认巡检间隔须为 3 ~ 180 分钟之间的整数。' });
+              setPatrolInterval(config.env.PATROL_DEFAULT_INTERVAL_MIN?.value || '10');
+              return;
+            }
+            const clean = String(n);
+            setPatrolInterval(clean);
+            void queueAutoSave({ PATROL_DEFAULT_INTERVAL_MIN: clean }, { tab: 'modules', reason: 'settings-modules-save' });
+          };
+
+          return (
+            <div className="stack">
+              <div className="row-between">
+                <div className="row" style={{ gap: 8 }}>
+                  <Puzzle size={16} />
+                  <strong>扩展与任务源</strong>
+                  {renderAutoSaveBadge()}
                 </div>
+                <span className="muted" style={{ fontSize: 12 }}>
+                  按需开启模块；基础问答用户可全部保持关闭
+                </span>
               </div>
 
-              <div className="stack-sm">
-                <div style={{ fontWeight: 600 }}>任务系统</div>
-                {adevResult && (
-                  <div className={`alert ${adevResult.ok ? 'ok' : 'danger'}`} style={{ padding: '9px 12px' }}>
-                    {adevResult.ok
-                      ? `敏捷系统连通正常：${adevResult.userName}（${adevResult.baseURL}，耗时 ${adevResult.elapsedMs}ms${adevResult.cliVersion ? `，CLI ${adevResult.cliVersion}` : ''}）`
-                      : adevResult.error}
-                  </div>
-                )}
-                {TRACKER_OPTIONS.map((tr) => {
-                  const enabled = selectedTrackers.includes(tr.id);
-                  return (
-                    <div key={tr.id} className={`tracker-row ${enabled ? 'selected' : ''}`}>
-                      <div>
-                        <div className="row" style={{ gap: 8 }}>
-                          <strong style={{ fontSize: 13.5 }}>{tr.label}</strong>
-                          <span className={`pill ${enabled ? 'ok' : ''}`}>{enabled ? '已开启' : '未开启'}</span>
-                        </div>
-                        <div className="muted" style={{ fontSize: 12, marginTop: 4 }}>{tr.desc}</div>
+              {/* 1. 任务系统：敏捷系统 adev */}
+              <section className={`card module-card ${adevOn ? 'enabled' : ''}`}>
+                <div className="card-header module-card-head">
+                  <div className="row" style={{ gap: 10 }}>
+                    <div className={`module-card-icon ${adevOn ? 'active' : ''}`}>
+                      <Wrench size={16} />
+                    </div>
+                    <div>
+                      <div className="row" style={{ gap: 8 }}>
+                        <strong style={{ fontSize: 14 }}>敏捷系统 adev</strong>
+                        <span className="pill">任务系统</span>
+                        <span className={`pill ${adevOn ? 'ok' : ''}`}>{adevOn ? '已开启' : '未开启'}</span>
                       </div>
-                      <div className="row">
-                        <button
-                          type="button"
-                          className="btn btn-sm"
-                          disabled={adevTesting}
-                          onClick={async () => {
-                            setAdevTesting(true);
-                            setAdevResult(null);
-                            try {
-                              setAdevResult(await window.chatDevDesktop.testAdev());
-                            } catch (e) {
-                              setAdevResult({ ok: false, error: `检测 adev 异常：${e instanceof Error ? e.message : String(e)}` });
-                            } finally {
-                              setAdevTesting(false);
-                            }
-                          }}
-                        >
-                          <ShieldCheck size={13} />
-                          {adevTesting ? '检测 adev 中...' : '检测 adev 连通性'}
-                        </button>
-                        <ToggleSwitch
-                          ariaLabel={`开启${tr.label}`}
-                          checked={enabled}
-                          onChange={() => {
-                            const next = enabled
-                              ? selectedTrackers.filter((x) => x !== tr.id)
-                              : [...selectedTrackers, tr.id];
-                            setSelectedTrackers(next);
-                            void queueAutoSave({ TRACKERS: next.join(',') }, { tab: 'modules', reason: 'settings-modules-save' });
-                          }}
-                        />
+                      <div className="muted" style={{ fontSize: 12, marginTop: 2 }}>
+                        连接本机 adev-cli，供开发、产品、敏捷与巡检扩展查询缺陷及派发任务。
                       </div>
                     </div>
-                  );
-                })}
-                {selectedExtensions.includes('autofix-patrol') && !selectedTrackers.includes('adev') && (
-                  <div className="alert warn" style={{ padding: '10px 12px' }}>
-                    <div className="row-between">
-                      <span>已开启「缺陷巡检」，但未开启「敏捷系统 adev」，定时巡检依赖 adev 查询缺陷。</span>
+                  </div>
+                  <div className="row">
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      disabled={adevTesting}
+                      onClick={async () => {
+                        setAdevTesting(true);
+                        setAdevResult(null);
+                        try {
+                          setAdevResult(await window.chatDevDesktop.testAdev());
+                        } catch (e) {
+                          setAdevResult({ ok: false, error: `检测 adev 异常：${e instanceof Error ? e.message : String(e)}` });
+                        } finally {
+                          setAdevTesting(false);
+                        }
+                      }}
+                    >
+                      <ShieldCheck size={13} />
+                      {adevTesting ? '检测中...' : '检测连通性'}
+                    </button>
+                    <ToggleSwitch
+                      ariaLabel="开启敏捷系统 adev"
+                      checked={adevOn}
+                      onChange={(next) => toggleTracker('adev', next)}
+                    />
+                  </div>
+                </div>
+                {(adevResult || (patrolOn && !adevOn)) && (
+                  <div className="card-body stack-sm">
+                    {adevResult && (
+                      <div className={`alert ${adevResult.ok ? 'ok' : 'danger'}`} style={{ padding: '9px 12px' }}>
+                        {adevResult.ok
+                          ? `敏捷系统连通正常：${adevResult.userName}（${adevResult.baseURL}，耗时 ${adevResult.elapsedMs}ms${adevResult.cliVersion ? `，CLI ${adevResult.cliVersion}` : ''}）`
+                          : adevResult.error}
+                      </div>
+                    )}
+                    {patrolOn && !adevOn && (
+                      <div className="alert warn" style={{ padding: '9px 12px' }}>
+                        <div className="row-between">
+                          <span>已开启「缺陷巡检」，但未开启「敏捷系统 adev」，自动巡检依赖 adev 读取缺陷列表。</span>
+                          <button type="button" className="btn btn-sm" onClick={() => toggleTracker('adev', true)}>
+                            立即开启 adev
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </section>
+
+              {/* 2. 功能扩展：缺陷巡检 autofix-patrol */}
+              <section className={`card module-card ${patrolOn ? 'enabled' : ''}`}>
+                <div className="card-header module-card-head">
+                  <div className="row" style={{ gap: 10 }}>
+                    <div className={`module-card-icon ${patrolOn ? 'active' : ''}`}>
+                      <Radar size={16} />
+                    </div>
+                    <div>
+                      <div className="row" style={{ gap: 8 }}>
+                        <strong style={{ fontSize: 14 }}>缺陷巡检 · autofix-patrol</strong>
+                        <span className="pill">功能扩展</span>
+                        <span className={`pill ${patrolOn ? 'ok' : ''}`}>{patrolOn ? '已开启' : '未开启'}</span>
+                      </div>
+                      <div className="muted" style={{ fontSize: 12, marginTop: 2 }}>
+                        按群或私聊定时巡检敏捷系统 Pending / Reopened 缺陷，支持群控指令与桌面端可视化任务管理。
+                      </div>
+                    </div>
+                  </div>
+                  <div className="row">
+                    {patrolOn && onNavigate && (
                       <button
                         type="button"
-                        className="btn btn-sm"
-                        onClick={() => {
-                          const next = selectedTrackers.includes('adev') ? selectedTrackers : [...selectedTrackers, 'adev'];
-                          setSelectedTrackers(next);
-                          void queueAutoSave({ TRACKERS: next.join(',') }, { tab: 'modules', reason: 'settings-modules-save' });
-                        }}
+                        className="btn btn-primary btn-sm"
+                        onClick={() => onNavigate('patrol')}
                       >
-                        同时开启 adev
+                        管理巡检任务 <ArrowRight size={13} />
                       </button>
-                    </div>
+                    )}
+                    <ToggleSwitch
+                      ariaLabel="开启缺陷巡检扩展"
+                      checked={patrolOn}
+                      onChange={(next) => toggleExtension('autofix-patrol', next)}
+                    />
                   </div>
-                )}
-              </div>
+                </div>
 
-              {(selectedExtensions.includes('autofix-patrol') || selectedExtensions.includes('product-workflow')) && (
-                <div className="stack-sm" style={{ paddingTop: 4 }}>
-                  <div style={{ fontWeight: 600 }}>扩展设置</div>
-                  {selectedExtensions.includes('autofix-patrol') && (
-                    <>
-                      <div className="switch-row">
-                        <div>
-                          <div style={{ fontWeight: 600 }}>自动巡检间隔</div>
-                          <div className="muted" style={{ fontSize: 12 }}>autofix-patrol 定时巡检敏捷缺陷的间隔分钟数。</div>
-                        </div>
+                {patrolOn && (
+                  <div className="card-body stack">
+                    <div className="switch-row">
+                      <div>
+                        <div style={{ fontWeight: 600 }}>默认巡检间隔</div>
+                        <div className="muted" style={{ fontSize: 12 }}>新建定时巡检时的默认轮询频率（3 ~ 180 分钟）。</div>
+                      </div>
+                      <div className="row" style={{ gap: 6 }}>
                         <SegmentedControl
-                          options={withCurrentOption(['5', '10', '15', '30'], patrolInterval, (m) => `${m} 分钟`)}
-                          value={patrolInterval}
+                          options={['5', '10', '15', '30'].map((m) => ({ value: m, label: `${m} 分钟` }))}
+                          value={['5', '10', '15', '30'].includes(patrolInterval) ? patrolInterval : ''}
                           onChange={(next) => {
                             setPatrolInterval(next);
                             void queueAutoSave({ PATROL_DEFAULT_INTERVAL_MIN: next }, { tab: 'modules', reason: 'settings-modules-save' });
                           }}
                         />
+                        <input
+                          type="number"
+                          min={3}
+                          max={180}
+                          value={patrolInterval}
+                          onChange={(e) => setPatrolInterval(e.target.value.replace(/[^0-9]/g, ''))}
+                          onBlur={() => commitPatrolInterval(patrolInterval)}
+                          onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); }}
+                          className="mono input-compact"
+                          style={{ width: 68 }}
+                          aria-label="自定义默认巡检间隔分钟"
+                        />
                       </div>
-                      <div className="switch-row">
-                        <div>
-                          <div style={{ fontWeight: 600 }}>仅在工作日巡检</div>
-                          <div className="muted" style={{ fontSize: 12 }}>周末与非工作时段静默跳过巡检。</div>
-                        </div>
-                        <ToggleSwitch
-                          checked={patrolWeekdaysOnly}
-                          onChange={(next) => {
-                            setPatrolWeekdaysOnly(next);
-                            void queueAutoSave({ PATROL_WEEKDAYS_ONLY: next ? '1' : '0' }, { tab: 'modules', reason: 'settings-modules-save' });
+                    </div>
+
+                    <div className="switch-row">
+                      <div>
+                        <div style={{ fontWeight: 600 }}>默认工作时段</div>
+                        <div className="muted" style={{ fontSize: 12 }}>非全天巡检任务仅在此时段内触发，时段外静默跳过。</div>
+                      </div>
+                      <div className="patrol-time-range">
+                        <input
+                          type="time"
+                          value={patrolWorkStart}
+                          aria-label="工作时段开始时间"
+                          className="mono input-compact"
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setPatrolWorkStart(val);
+                            if (/^([01]?\d|2[0-3]):[0-5]\d$/.test(val)) {
+                              void queueAutoSave({ PATROL_WORK_START: val }, { tab: 'modules', reason: 'settings-modules-save' });
+                            }
+                          }}
+                        />
+                        <span className="muted">至</span>
+                        <input
+                          type="time"
+                          value={patrolWorkEnd}
+                          aria-label="工作时段结束时间"
+                          className="mono input-compact"
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setPatrolWorkEnd(val);
+                            if (/^([01]?\d|2[0-3]):[0-5]\d$/.test(val)) {
+                              void queueAutoSave({ PATROL_WORK_END: val }, { tab: 'modules', reason: 'settings-modules-save' });
+                            }
                           }}
                         />
                       </div>
-                    </>
-                  )}
-                  {selectedExtensions.includes('product-workflow') && (
+                    </div>
+
+                    <div className="switch-row">
+                      <div>
+                        <div style={{ fontWeight: 600 }}>默认仅在工作日巡检</div>
+                        <div className="muted" style={{ fontSize: 12 }}>开启后周末静默跳过（单条任务可在「缺陷巡检」中独立覆写为全天）。</div>
+                      </div>
+                      <ToggleSwitch
+                        ariaLabel="默认仅在工作日巡检"
+                        checked={patrolWeekdaysOnly}
+                        onChange={(next) => {
+                          setPatrolWeekdaysOnly(next);
+                          void queueAutoSave({ PATROL_WEEKDAYS_ONLY: next ? '1' : '0' }, { tab: 'modules', reason: 'settings-modules-save' });
+                        }}
+                      />
+                    </div>
+
+                    {onNavigate && (
+                      <div className="module-card-footer">
+                        <span className="secondary" style={{ fontSize: 12.5 }}>
+                          {patrolSummary
+                            ? `当前共 ${patrolSummary.total} 条巡检计划（${patrolSummary.active} 条定时开启）· 支持随时启停、立即执行与调整时间`
+                            : '在「缺陷巡检」页面可新建、启停、立即执行或单独调整每条巡检计划的时间'}
+                        </span>
+                        <button type="button" className="btn btn-sm" onClick={() => onNavigate('patrol')}>
+                          打开巡检任务管理 <ArrowRight size={13} />
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </section>
+
+              {/* 3. 功能扩展：产品需求管理 product-workflow */}
+              <section className={`card module-card ${productOn ? 'enabled' : ''}`}>
+                <div className="card-header module-card-head">
+                  <div className="row" style={{ gap: 10 }}>
+                    <div className={`module-card-icon ${productOn ? 'active' : ''}`}>
+                      <ClipboardList size={16} />
+                    </div>
+                    <div>
+                      <div className="row" style={{ gap: 8 }}>
+                        <strong style={{ fontSize: 14 }}>产品需求管理 · product-workflow</strong>
+                        <span className="pill">功能扩展</span>
+                        <span className={`pill ${productOn ? 'ok' : ''}`}>{productOn ? '已开启' : '未开启'}</span>
+                      </div>
+                      <div className="muted" style={{ fontSize: 12, marginTop: 2 }}>
+                        为启用该扩展的产品助手注入需求池上下文，支持 /reqs 群控查询与外发字数限制。
+                      </div>
+                    </div>
+                  </div>
+                  <ToggleSwitch
+                    ariaLabel="开启产品需求管理扩展"
+                    checked={productOn}
+                    onChange={(next) => toggleExtension('product-workflow', next)}
+                  />
+                </div>
+                {productOn && (
+                  <div className="card-body">
                     <div className="switch-row">
                       <div>
                         <div style={{ fontWeight: 600 }}>产品助手群回复字数上限</div>
@@ -1363,71 +1513,158 @@ export function SettingsPage({
                         }}
                       />
                     </div>
-                  )}
-                </div>
-              )}
+                  </div>
+                )}
+              </section>
 
               <div className="autosave-hint settings-save">
-                基础问答用户无需开启任何扩展或任务源；修改后自动保存，重启后台服务后生效。
+                扩展开关与默认策略修改后自动保存并留档备份，重启后台服务后生效；单条巡检任务的启停、时间修改与立即执行在「缺陷巡检」页面实时生效。
               </div>
             </div>
-          </div>
-        )}
+          );
+        })()}
 
         {/* 模块 5：桌面与托盘偏好 */}
         {activeTab === 'desktop' && (
-          <div className="card">
-            <div className="card-header">
-              <h3 className="card-title"><Monitor size={15} /> 桌面与托盘</h3>
-              <span className="pill ok">更改即时生效</span>
+          <div className="stack">
+            <div className="card">
+              <div className="card-header">
+                <h3 className="card-title"><Monitor size={15} /> 桌面与托盘</h3>
+                <span className="pill ok">更改即时生效</span>
+              </div>
+              <div className="card-body stack-sm">
+                <div className="switch-row">
+                  <div>
+                    <div style={{ fontWeight: 600 }}>关闭主窗口时的行为</div>
+                    <div className="muted" style={{ fontSize: 12 }}>默认最小化到 Windows 系统托盘，后台保留受管核心运行。</div>
+                  </div>
+                  <SegmentedControl
+                    options={[
+                      { value: 'tray', label: '隐藏到托盘' },
+                      { value: 'quit', label: '直接安全退出' },
+                    ]}
+                    value={desktopPrefs.closeBehavior}
+                    onChange={(v) => void handleUpdatePref({ closeBehavior: v })}
+                  />
+                </div>
+
+                <div className="switch-row">
+                  <div>
+                    <div style={{ fontWeight: 600 }}>隐藏到托盘时销毁渲染窗口释放内存</div>
+                    <div className="muted" style={{ fontSize: 12 }}>再次点击托盘时重建窗口并自动拉取全量运行快照。</div>
+                  </div>
+                  <ToggleSwitch
+                    checked={desktopPrefs.destroyWindowOnHide}
+                    onChange={(v) => void handleUpdatePref({ destroyWindowOnHide: v })}
+                  />
+                </div>
+
+                <div className="switch-row">
+                  <div>
+                    <div style={{ fontWeight: 600 }}>打开应用时启动本机服务</div>
+                    <div className="muted" style={{ fontSize: 12 }}>配置缺失或端口占用时仍正常打开窗口并引导修复。</div>
+                  </div>
+                  <ToggleSwitch
+                    checked={desktopPrefs.autoStartCore}
+                    onChange={(v) => void handleUpdatePref({ autoStartCore: v })}
+                  />
+                </div>
+
+                <div className="switch-row">
+                  <div>
+                    <div style={{ fontWeight: 600 }}>登录 Windows 时自动启动 ChatBotLink（鹊桥）</div>
+                    <div className="muted" style={{ fontSize: 12 }}>仅恢复已明确保存的启用状态，不自动放行草稿或未授权连接。</div>
+                  </div>
+                  <ToggleSwitch
+                    checked={desktopPrefs.launchAtLogin}
+                    onChange={(v) => void handleUpdatePref({ launchAtLogin: v })}
+                  />
+                </div>
+              </div>
             </div>
-            <div className="card-body stack-sm">
-              <div className="switch-row">
-                <div>
-                  <div style={{ fontWeight: 600 }}>关闭主窗口时的行为</div>
-                  <div className="muted" style={{ fontSize: 12 }}>默认最小化到 Windows 系统托盘，后台保留受管核心运行。</div>
-                </div>
-                <SegmentedControl
-                  options={[
-                    { value: 'tray', label: '隐藏到托盘' },
-                    { value: 'quit', label: '直接安全退出' },
-                  ]}
-                  value={desktopPrefs.closeBehavior}
-                  onChange={(v) => void handleUpdatePref({ closeBehavior: v })}
-                />
-              </div>
 
-              <div className="switch-row">
-                <div>
-                  <div style={{ fontWeight: 600 }}>隐藏到托盘时销毁渲染窗口释放内存</div>
-                  <div className="muted" style={{ fontSize: 12 }}>再次点击托盘时重建窗口并自动拉取全量运行快照。</div>
+            <div className="card">
+              <div className="card-header">
+                <div className="row" style={{ gap: 8 }}>
+                  <h3 className="card-title"><ArrowUp size={15} /> 版本与自动更新</h3>
+                  {appVersion && <span className="pill mono">v{appVersion}</span>}
                 </div>
-                <ToggleSwitch
-                  checked={desktopPrefs.destroyWindowOnHide}
-                  onChange={(v) => void handleUpdatePref({ destroyWindowOnHide: v })}
-                />
+                <div className="row" style={{ gap: 8 }}>
+                  {onOpenChangelog && (
+                    <button type="button" className="btn btn-sm" onClick={onOpenChangelog}>
+                      更新日志 <ExternalLink size={12} />
+                    </button>
+                  )}
+                  {updateState && ['available', 'downloading', 'downloaded'].includes(updateState.status) && onOpenUpdateModal ? (
+                    <button type="button" className="btn btn-primary btn-sm" onClick={onOpenUpdateModal}>
+                      <ArrowUp size={13} />
+                      {updateState.status === 'downloaded'
+                        ? '立即安装更新'
+                        : updateState.status === 'downloading'
+                          ? `下载中 ${updateState.progress.percent}%`
+                          : `查看 v${updateState.latestVersion}`}
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      disabled={updateState?.status === 'checking'}
+                      onClick={() => onCheckUpdates?.()}
+                    >
+                      <RefreshCw size={13} className={updateState?.status === 'checking' ? 'conn-test-spin' : ''} />
+                      {updateState?.status === 'checking' ? '检查中...' : '检查更新'}
+                    </button>
+                  )}
+                </div>
               </div>
-
-              <div className="switch-row">
-                <div>
-                  <div style={{ fontWeight: 600 }}>打开应用时启动本机服务</div>
-                  <div className="muted" style={{ fontSize: 12 }}>配置缺失或端口占用时仍正常打开窗口并引导修复。</div>
+              <div className="card-body stack-sm">
+                <div className="switch-row">
+                  <div>
+                    <div style={{ fontWeight: 600 }}>自动检查新版本</div>
+                    <div className="muted" style={{ fontSize: 12 }}>
+                      启动应用后静默检测 GitHub Releases 新版本，有可用更新时在右上角显示「更新」提示按钮。
+                    </div>
+                  </div>
+                  <ToggleSwitch
+                    checked={desktopPrefs.autoCheckUpdates !== false}
+                    onChange={(v) => void handleUpdatePref({ autoCheckUpdates: v })}
+                  />
                 </div>
-                <ToggleSwitch
-                  checked={desktopPrefs.autoStartCore}
-                  onChange={(v) => void handleUpdatePref({ autoStartCore: v })}
-                />
-              </div>
 
-              <div className="switch-row">
-                <div>
-                  <div style={{ fontWeight: 600 }}>登录 Windows 时自动启动 ChatDevAgent</div>
-                  <div className="muted" style={{ fontSize: 12 }}>仅恢复已明确保存的启用状态，不自动放行草稿或未授权连接。</div>
-                </div>
-                <ToggleSwitch
-                  checked={desktopPrefs.launchAtLogin}
-                  onChange={(v) => void handleUpdatePref({ launchAtLogin: v })}
-                />
+                {updateState?.status === 'up-to-date' && (
+                  <div className="row-between muted" style={{ fontSize: 12.5 }}>
+                    <span className="row" style={{ gap: 6, color: 'var(--ok)' }}>
+                      <CheckCircle2 size={14} /> 当前已是最新版本（v{updateState.currentVersion || appVersion}）
+                    </span>
+                    {updateState.checkedAt && (
+                      <span className="mono" style={{ fontSize: 11.5 }}>
+                        上次检查：{new Date(updateState.checkedAt).toLocaleTimeString('zh-CN', { hour12: false })}
+                      </span>
+                    )}
+                  </div>
+                )}
+
+                {updateState && ['available', 'downloading', 'downloaded'].includes(updateState.status) && (
+                  <div className="alert info" style={{ padding: '10px 12px' }}>
+                    <div className="row-between">
+                      <span>
+                        发现新版本 <strong className="mono">v{updateState.latestVersion}</strong>
+                        {updateState.ignoredVersion === updateState.latestVersion ? '（已忽略提醒）' : ''}
+                      </span>
+                      {onOpenUpdateModal && (
+                        <button type="button" className="btn btn-sm" onClick={onOpenUpdateModal}>
+                          查看详情
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {updateState?.status === 'error' && updateState.error && (
+                  <div className="alert danger" style={{ padding: '10px 12px', fontSize: 12.5 }}>
+                    {updateState.error}
+                  </div>
+                )}
               </div>
             </div>
           </div>

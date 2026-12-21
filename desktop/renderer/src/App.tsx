@@ -4,6 +4,7 @@ import {
   Activity,
   AlertTriangle,
   ArrowLeftRight,
+  ArrowUp,
   Cpu,
   Ellipsis,
   FolderGit2,
@@ -13,7 +14,9 @@ import {
   Moon,
   Play,
   Power,
+  Radar,
   Radio,
+  RefreshCw,
   RotateCcw,
   Settings,
   Square,
@@ -22,6 +25,7 @@ import {
   X,
 } from 'lucide-react';
 import type {
+  AppUpdateState,
   BackupManifest,
   BootstrapPayload,
   ConfigurationSnapshot,
@@ -35,6 +39,7 @@ import { StatusPill } from './components/StatusPill';
 import { Modal } from './components/Controls';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { ConnectionWizard } from './components/ConnectionWizard';
+import { UpdateModal } from './components/UpdateModal';
 import { OverviewPage } from './pages/OverviewPage';
 import { ConnectionsPage } from './pages/ConnectionsPage';
 import { ChannelsPage } from './pages/ChannelsPage';
@@ -42,6 +47,7 @@ import { activeView, platforms, PLATFORM_LABELS, toolNames, type PlatformId } fr
 import { AgentsPage } from './pages/AgentsPage';
 import { GroupsPage } from './pages/GroupsPage';
 import { ProjectsPage } from './pages/ProjectsPage';
+import { PatrolPage } from './pages/PatrolPage';
 import { SettingsPage, type SettingsTab } from './pages/SettingsPage';
 
 type NavItemDef = { id: NavRoute; label: string; icon: typeof Activity };
@@ -70,10 +76,13 @@ const NAV_GROUPS: Array<{ title: string; items: NavItemDef[] }> = [
   },
 ];
 
+const PATROL_NAV_ITEM: NavItemDef = { id: 'patrol', label: '缺陷巡检', icon: Radar };
+
 const SETTINGS_NAV: NavItemDef = { id: 'settings', label: '系统设置', icon: Settings };
 
 const ALL_NAV_ITEMS: NavItemDef[] = [
   ...NAV_GROUPS.flatMap((g) => g.items),
+  PATROL_NAV_ITEM,
   SETTINGS_NAV,
 ];
 
@@ -100,7 +109,11 @@ export function App() {
   const [busyAction, setBusyAction] = useState('');
   const [loadError, setLoadError] = useState('');
   const [wizardNotice, setWizardNotice] = useState('');
+  const [patrolSummary, setPatrolSummary] = useState<{ total: number; active: number }>({ total: 0, active: 0 });
   const [confirmStopOpen, setConfirmStopOpen] = useState(false);
+  const [updateState, setUpdateState] = useState<AppUpdateState | null>(null);
+  const [updateModalOpen, setUpdateModalOpen] = useState(false);
+  const [updateActionBusy, setUpdateActionBusy] = useState(false);
   const [legacyFocusSeq, setLegacyFocusSeq] = useState(0);
   const [templateFocusSeq, setTemplateFocusSeq] = useState(0);
   const [policyPushFocusSeq, setPolicyPushFocusSeq] = useState(0);
@@ -270,6 +283,11 @@ export function App() {
 
   useEffect(() => {
     void loadBootstrap();
+    if (typeof window.chatDevDesktop?.getUpdateState === 'function') {
+      void window.chatDevDesktop.getUpdateState()
+        .then((next) => { if (next) setUpdateState(next); })
+        .catch(() => {});
+    }
     const offRuntime = window.chatDevDesktop.onRuntimeState((next) => {
       setRuntime(next);
     });
@@ -279,10 +297,14 @@ export function App() {
     const offPrefs = window.chatDevDesktop.onPrefsChanged((nextPrefs) => {
       setDesktopPrefs(nextPrefs);
     });
+    const offUpdate = typeof window.chatDevDesktop?.onUpdateState === 'function'
+      ? window.chatDevDesktop.onUpdateState((next) => setUpdateState(next))
+      : () => {};
     return () => {
       offRuntime();
       offNav();
       offPrefs();
+      offUpdate();
     };
   }, [loadBootstrap]);
 
@@ -306,6 +328,31 @@ export function App() {
       void refreshConfigSnapshot();
     }
   }, [runtime?.snapshot?.recentEvents, refreshConfigSnapshot]);
+
+  const patrolEnabled = Boolean(config?.system?.extensions?.includes('autofix-patrol'));
+
+  const handlePatrolSchedulesChanged = useCallback((list: Array<{ enabled?: boolean }>) => {
+    const total = list.length;
+    const active = list.filter((s) => s.enabled).length;
+    setPatrolSummary((prev) => (prev.total === total && prev.active === active ? prev : { total, active }));
+  }, []);
+
+  useEffect(() => {
+    if (!patrolEnabled) {
+      setPatrolSummary((prev) => (prev.total === 0 && prev.active === 0 ? prev : { total: 0, active: 0 }));
+      if (route === 'patrol') setRoute('overview');
+      return;
+    }
+    if (typeof window.chatDevDesktop?.listPatrolSchedules !== 'function') return;
+    let cancelled = false;
+    void window.chatDevDesktop.listPatrolSchedules()
+      .then((res) => {
+        if (cancelled || !res?.ok || !Array.isArray(res.schedules)) return;
+        handlePatrolSchedulesChanged(res.schedules);
+      })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, [patrolEnabled, route, runtime?.status, runtime?.snapshot?.syncedAt, handlePatrolSchedulesChanged]);
 
   const applyNavigate = (nextRoute: NavRoute, subTab?: string) => {
     setRoute(nextRoute);
@@ -360,6 +407,7 @@ export function App() {
     setConfig(next.config);
     setBackups(next.backups);
     setRuntime(next.runtimeState);
+    void refreshDiscover();
   };
 
   const runRuntimeAction = async (label: string, fn?: () => Promise<unknown>) => {
@@ -388,6 +436,46 @@ export function App() {
   const handleStopCore = () => void runRuntimeAction('stop', () => window.chatDevDesktop.stopCore());
   const handleRestartCore = () => runRuntimeAction('restart', () => window.chatDevDesktop.restartCore());
 
+  const handleCheckUpdates = async (openModal = false) => {
+    if (openModal) setUpdateModalOpen(true);
+    if (typeof window.chatDevDesktop?.checkForUpdates !== 'function') return;
+    setUpdateActionBusy(true);
+    try {
+      const res = await window.chatDevDesktop.checkForUpdates({ manual: true });
+      if (res?.state) setUpdateState(res.state);
+    } finally {
+      setUpdateActionBusy(false);
+    }
+  };
+
+  const handleDownloadUpdate = async () => {
+    if (typeof window.chatDevDesktop?.downloadUpdate !== 'function') return;
+    setUpdateActionBusy(true);
+    try {
+      const res = await window.chatDevDesktop.downloadUpdate();
+      if (res?.state) setUpdateState(res.state);
+    } finally {
+      setUpdateActionBusy(false);
+    }
+  };
+
+  const handleInstallUpdate = async () => {
+    if (typeof window.chatDevDesktop?.installUpdate !== 'function') return;
+    setUpdateActionBusy(true);
+    try {
+      const res = await window.chatDevDesktop.installUpdate();
+      if (res?.state) setUpdateState(res.state);
+    } finally {
+      setUpdateActionBusy(false);
+    }
+  };
+
+  const handleIgnoreUpdate = async (version: string) => {
+    if (typeof window.chatDevDesktop?.ignoreUpdateVersion !== 'function') return;
+    const res = await window.chatDevDesktop.ignoreUpdateVersion({ version });
+    if (res?.state) setUpdateState(res.state);
+  };
+
   if (loadError) {
     return (
       <div style={{ padding: 32 }}>
@@ -405,7 +493,7 @@ export function App() {
   if (!bootstrap || !config || !visible || !runtime || !desktopPrefs) {
     return (
       <div style={{ height: '100vh', display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--text-muted)' }}>
-        正在加载 ChatDevAgent 桌面端...
+        正在加载 ChatBotLink（鹊桥）桌面端...
       </div>
     );
   }
@@ -432,6 +520,28 @@ export function App() {
     : '端口被其他进程占用，请先释放端口或更换监听端口';
   const activeNav = ALL_NAV_ITEMS.find((n) => n.id === route) || ALL_NAV_ITEMS[0];
   const listenPort = runtime.snapshot?.port ?? config.system.port;
+  const showUpdatePill = Boolean(
+    updateState
+    && (
+      updateState.status === 'downloading'
+      || updateState.status === 'downloaded'
+      || (
+        updateState.status === 'available'
+        && updateState.latestVersion
+        && updateState.latestVersion !== updateState.ignoredVersion
+      )
+    ),
+  );
+  const updatePillLabel = updateState?.status === 'downloaded'
+    ? '重启更新'
+    : updateState?.status === 'downloading'
+      ? (updateState.progress.percent > 0 ? `${updateState.progress.percent}%` : '下载中')
+      : '更新';
+  const updatePillTitle = updateState?.status === 'downloaded'
+    ? `v${updateState.latestVersion} 已下载完成，点击立即安装并重启`
+    : updateState?.status === 'downloading'
+      ? `正在下载 v${updateState.latestVersion} (${updateState.progress.percent}%)，点击查看进度`
+      : `发现新版本 v${updateState?.latestVersion || ''}，点击查看更新内容`;
 
   const getNavBadge = (id: NavRoute): { text: string; tone?: 'danger' | 'warn' } | null => {
     if (id === 'connections' && visible.connections.length > 0) {
@@ -445,6 +555,9 @@ export function App() {
     }
     if (id === 'projects' && visible.projects.length > 0) {
       return { text: String(visible.projects.length) };
+    }
+    if (id === 'patrol' && patrolSummary.active > 0) {
+      return { text: String(patrolSummary.active) };
     }
     if (id === 'settings' && errorCount > 0) {
       return { text: String(errorCount), tone: 'danger' };
@@ -503,7 +616,8 @@ export function App() {
           </button>
           <div className="brand">
             <img className="brand-mark" src={new URL('../../build/icon.png', import.meta.url).href} alt="" />
-            <span className="brand-title">ChatDevAgent</span>
+            <span className="brand-title">鹊桥</span>
+            <span className="brand-sub">ChatBotLink</span>
           </div>
         </div>
 
@@ -559,6 +673,19 @@ export function App() {
             </div>
           )}
 
+          {showUpdatePill && (
+            <button
+              type="button"
+              className={`titlebar-update-pill ${updateState?.status === 'downloaded' ? 'ready' : ''}`}
+              title={updatePillTitle}
+              aria-label={updatePillTitle}
+              onClick={() => setUpdateModalOpen(true)}
+            >
+              <ArrowUp size={13} aria-hidden="true" />
+              <span>{updatePillLabel}</span>
+            </button>
+          )}
+
           <button
             type="button"
             className="theme-toggle-btn"
@@ -587,6 +714,7 @@ export function App() {
           </button>
           <div id="app-menu" ref={(el) => { if (el) el.popover = 'auto'; }} onClick={(e) => e.currentTarget.hidePopover()}>
             <button type="button" onClick={() => handleNavigate('settings', 'desktop')}><Monitor size={15} /> 桌面与托盘</button>
+            <button type="button" onClick={() => void handleCheckUpdates(true)}><RefreshCw size={15} /> 检查更新</button>
             <button type="button" onClick={() => void window.chatDevDesktop.quitSafely()}><Power size={15} /> 安全退出程序</button>
           </div>
         </div>
@@ -595,12 +723,17 @@ export function App() {
       <div className="app-workspace">
         <aside className="sidebar">
           <nav className="nav-list" id="main-nav" aria-label="主导航">
-            {NAV_GROUPS.map((group) => (
-              <div key={group.title} className="nav-group">
-                {!collapsed && <div className="nav-group-label">{group.title}</div>}
-                {group.items.map(renderNavButton)}
-              </div>
-            ))}
+            {NAV_GROUPS.map((group) => {
+              const items = group.title === '项目与规则' && patrolEnabled
+                ? [...group.items, PATROL_NAV_ITEM]
+                : group.items;
+              return (
+                <div key={group.title} className="nav-group">
+                  {!collapsed && <div className="nav-group-label">{group.title}</div>}
+                  {items.map(renderNavButton)}
+                </div>
+              );
+            })}
           </nav>
 
           <div className="sidebar-footer">
@@ -722,6 +855,7 @@ export function App() {
                 discovered={discovered}
                 onRefreshDiscover={refreshDiscover}
                 onCreateConnection={(botId) => handleOpenWizard(null, undefined, botId)}
+                onConfigUpdated={handleConfigUpdated}
               />
             )}
 
@@ -741,6 +875,18 @@ export function App() {
               />
             )}
 
+            {route === 'patrol' && patrolEnabled && (
+              <PatrolPage
+                config={visible}
+                runtime={runtime}
+                restarting={busyAction === 'restart' || runtime.status === 'restarting'}
+                onStartCore={handleStartCore}
+                onRestartCore={handleRestartCore}
+                onNavigate={handleNavigate}
+                onSchedulesChanged={handlePatrolSchedulesChanged}
+              />
+            )}
+
             {route === 'settings' && (
               <SettingsPage
                 tab={settingsTab}
@@ -750,6 +896,11 @@ export function App() {
                 desktopPrefs={desktopPrefs}
                 backups={backups}
                 repoRoot={bootstrap.homeCtx.repoRoot}
+                appVersion={bootstrap.appVersion}
+                updateState={updateState}
+                onCheckUpdates={() => void handleCheckUpdates(false)}
+                onOpenUpdateModal={() => setUpdateModalOpen(true)}
+                onOpenChangelog={() => void window.chatDevDesktop.openChangelogPage?.()}
                 isPackaged={Boolean(bootstrap.homeCtx.isPackaged)}
                 discovered={discovered}
                 legacyFocusSeq={legacyFocusSeq}
@@ -760,6 +911,8 @@ export function App() {
                 onConfigUpdated={handleConfigUpdated}
                 onPrefsUpdated={setDesktopPrefs}
                 onOpenKnownPath={(key) => void window.chatDevDesktop.openKnownPath(key)}
+                onNavigate={handleNavigate}
+                patrolSummary={patrolSummary}
                 onReloadAll={() => void runRuntimeAction('reload')}
               />
             )}
@@ -791,6 +944,21 @@ export function App() {
           }}
         />
       </ErrorBoundary>
+
+      <UpdateModal
+        open={updateModalOpen}
+        appVersion={bootstrap.appVersion}
+        state={updateState}
+        busy={updateActionBusy}
+        onClose={() => setUpdateModalOpen(false)}
+        onCheck={() => void handleCheckUpdates(false)}
+        onDownload={() => void handleDownloadUpdate()}
+        onCancelDownload={() => void window.chatDevDesktop.cancelUpdateDownload?.()}
+        onInstall={() => void handleInstallUpdate()}
+        onIgnore={(ver) => void handleIgnoreUpdate(ver)}
+        onOpenReleasePage={() => void window.chatDevDesktop.openReleasePage?.()}
+        onOpenChangelog={() => void window.chatDevDesktop.openChangelogPage?.()}
+      />
 
       <Modal
         open={confirmStopOpen}

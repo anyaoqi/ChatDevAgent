@@ -15,7 +15,7 @@ const {
   rollbackBackup,
 } = require('./writer');
 
-const SECRETS_HEADER = '# ChatDevAgent 敏感凭证（切勿提交到 Git，也不要包含在团队模板中）';
+const SECRETS_HEADER = '# ChatBotLink（鹊桥）敏感凭证（切勿提交到 Git，也不要包含在团队模板中）';
 
 /**
  * 只读预览：将旧版根目录布局（.env / .env.local / agents.json / groups.json / desktop.json）

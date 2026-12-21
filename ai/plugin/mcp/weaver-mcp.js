@@ -493,7 +493,7 @@ async function callWeaverRaw(method, endpoint, body, timeoutMs = 30000) {
   try {
     res = await fetch(url, opts);
   } catch (e) {
-    throw new Error(`无法连接本机核心服务（${baseUrl}）：${e.message}。请先在 ChatDevAgent 桌面端启动服务（或源码下运行 core/start.bat）。`);
+    throw new Error(`无法连接本机核心服务（${baseUrl}）：${e.message}。请先在 ChatBotLink（鹊桥）桌面端启动服务（或源码下运行 core/start.bat）。`);
   }
   const text = await res.text();
   let data;

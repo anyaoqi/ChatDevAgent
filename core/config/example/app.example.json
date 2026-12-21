@@ -1,5 +1,5 @@
 {
-  "_comment": "ChatDevAgent 统一应用配置模板（复制为 core/config/app.json 后生效）。敏感密钥请放到 config/secrets.env，本机临时覆盖请放到 config/local.env。",
+  "_comment": "ChatBotLink（鹊桥）统一应用配置模板（复制为 core/config/app.json 后生效）。敏感密钥请放到 config/secrets.env，本机临时覆盖请放到 config/local.env。",
   "version": 1,
   "server": {
     "port": 17173,

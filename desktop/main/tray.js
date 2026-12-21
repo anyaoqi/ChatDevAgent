@@ -65,7 +65,7 @@ function createTrayManager({
           ? 'status-error'
           : 'status-stopped';
 
-    tray.setToolTip(`ChatDevAgent · 本地服务：${label}${isRunning ? ` (:${port})` : ''}`);
+    tray.setToolTip(`鹊桥（ChatBotLink）· 本地服务：${label}${isRunning ? ` (:${port})` : ''}`);
 
     const template = [
       {
@@ -115,7 +115,7 @@ function createTrayManager({
       },
       { type: 'separator' },
       {
-        label: '退出 ChatDevAgent',
+        label: '退出 ChatBotLink',
         icon: getTrayMenuIcon('quit', isDark),
         click: () => onQuitSafely(),
       },

@@ -1,4 +1,4 @@
-export type NavRoute = 'overview' | 'connections' | 'channels' | 'agents' | 'groups' | 'projects' | 'settings';
+export type NavRoute = 'overview' | 'connections' | 'channels' | 'agents' | 'groups' | 'projects' | 'patrol' | 'settings';
 
 export type SupervisorStatus =
   | 'unconfigured'
@@ -409,6 +409,16 @@ export interface ChannelAuthTestResult {
   note?: string;
 }
 
+export interface ChannelBotProfileResult {
+  ok: boolean;
+  channelId: string;
+  name: string;
+  botId: string;
+  source: 'platform_api' | 'learned' | 'local_auth' | 'awaiting_callback' | 'missing_credentials' | 'unavailable' | 'error';
+  note?: string;
+  error?: string;
+}
+
 export interface DesktopPrefs {
   theme: 'light' | 'dark' | 'system';
   version: number;
@@ -419,7 +429,45 @@ export interface DesktopPrefs {
   windowBounds: { x?: number; y?: number; width: number; height: number } | null;
   lastLegacySourceDir: string;
   onboardingDismissed: boolean;
+  autoCheckUpdates?: boolean;
+  ignoredUpdateVersion?: string;
   verifiedPlatforms?: Record<string, { verified: boolean; verifiedAt: string; note?: string }>;
+}
+
+export type AppUpdateStatus =
+  | 'idle'
+  | 'checking'
+  | 'up-to-date'
+  | 'available'
+  | 'downloading'
+  | 'downloaded'
+  | 'error';
+
+export interface AppUpdateState {
+  status: AppUpdateStatus;
+  currentVersion: string;
+  latestVersion: string;
+  releaseName: string;
+  releaseNotes: string;
+  publishedAt: string;
+  releaseUrl: string;
+  changelogUrl: string;
+  assetName: string;
+  assetUrl: string;
+  assetSize: number;
+  checksumsUrl: string;
+  downloadedPath: string;
+  checksumVerified: boolean;
+  progress: {
+    percent: number;
+    transferred: number;
+    total: number;
+  };
+  ignoredVersion: string;
+  checkedAt: string;
+  error: string;
+  isPackaged: boolean;
+  repo: string;
 }
 
 export interface BackupManifest {
@@ -829,6 +877,54 @@ export interface BootstrapPayload {
   runtimeState: SupervisorState;
 }
 
+export interface PatrolDefaults {
+  intervalMin: number;
+  workStart: string;
+  workEnd: string;
+  weekdaysOnly: boolean;
+}
+
+export interface PatrolScheduleItem {
+  key: string;
+  channel: string;
+  chatId: string;
+  chatType: 'group' | 'private';
+  agentId: string;
+  enabled: boolean;
+  running: boolean;
+  intervalMin: number;
+  allDay: boolean;
+  silentWhenEmpty?: boolean;
+  workStart?: string;
+  workEnd?: string;
+  weekdaysOnly?: boolean;
+  effectiveWorkStart: string;
+  effectiveWorkEnd: string;
+  effectiveWeekdaysOnly: boolean;
+  windowDesc: string;
+  extraArgs: string;
+  createdBy: string;
+  updatedAt: number;
+  lastRunAt: number;
+  lastFinishedAt: number;
+  lastStatus: string;
+  lastSummary: string;
+  nextRunAt: number;
+}
+
+export interface PatrolListResult {
+  ok: boolean;
+  code?: string;
+  error?: string;
+  live?: boolean;
+  extensionLoaded?: boolean;
+  coreRunning?: boolean;
+  extensionEnabledInConfig?: boolean;
+  defaults?: PatrolDefaults;
+  schedules?: PatrolScheduleItem[];
+  item?: PatrolScheduleItem;
+}
+
 export interface ConnectionTestLogInspectResult {
   status: 'success' | 'processing' | 'failed';
   reasonCode: string;
@@ -962,6 +1058,7 @@ export interface ChatDevDesktopApi {
   inspectChannels: () => Promise<Record<string, ChannelPluginInspectItem>>;
   installChannelSdk: (channelId: string) => Promise<{ ok: boolean; channelId?: string; sdkInstalled?: boolean; error?: string; plugins?: Record<string, ChannelPluginInspectItem> }>;
   testChannelAuth: (payload: { channelId: string; overrides?: Record<string, string> }) => Promise<ChannelAuthTestResult>;
+  fetchChannelBotProfile: (payload: { channelId: string; agentId?: string; webhookPath?: string }) => Promise<ChannelBotProfileResult>;
   setChannelVerified: (payload: { channelId: string; verified: boolean; note?: string }) => Promise<{ ok: boolean; desktopPrefs?: DesktopPrefs; plugins?: Record<string, ChannelPluginInspectItem> }>;
   wechatRequestQr: () => Promise<{ ok: boolean; qrcode?: string; qrContent?: string; matrix?: QrMatrix | null; error?: string }>;
   wechatPollQr: (qrcode: string) => Promise<{ ok: boolean; status?: string; botId?: string; error?: string; plugins?: Record<string, ChannelPluginInspectItem> }>;
@@ -974,20 +1071,49 @@ export interface ChatDevDesktopApi {
   copyOaSecret: (id?: string) => Promise<boolean>;
   upsertConnection: (payload: { connection: Record<string, unknown>; expectedMtimeMs?: number | null; reason?: string; restartIfNeeded?: boolean }) => Promise<ConfigMutationResponse>;
   rebindConnection: (payload: { id: string; localTool: string; localBot: string; miraMode?: string; miraChatRoom?: string; miraChatAs?: string; expectedMtimeMs?: number | null }) => Promise<ConfigMutationResponse>;
+  unbindConnection: (payload: { id: string; expectedMtimeMs?: number | null }) => Promise<ConfigMutationResponse>;
   toggleConnectionEnabled: (payload: { id: string; enabled: boolean; draft?: boolean; expectedMtimeMs?: number | null }) => Promise<ConfigMutationResponse>;
   deleteConnection: (payload: { id: string; expectedMtimeMs?: number | null }) => Promise<ConfigMutationResponse>;
   upsertGroup: (payload: { group: Record<string, unknown>; expectedMtimeMs?: number | null; reason?: string }) => Promise<ConfigMutationResponse>;
   deleteGroup: (payload: { key: string; expectedMtimeMs?: number | null }) => Promise<ConfigMutationResponse>;
   upsertProject: (payload: { project: Record<string, unknown>; expectedMtimeMs?: number | null; reason?: string }) => Promise<ConfigMutationResponse>;
   deleteProject: (payload: { key: string; expectedMtimeMs?: number | null }) => Promise<ConfigMutationResponse>;
+  listPatrolSchedules: () => Promise<PatrolListResult>;
+  upsertPatrolSchedule: (payload: {
+    key?: string;
+    channel: string;
+    chatId: string;
+    chatType?: 'group' | 'private';
+    agentId?: string;
+    enabled?: boolean;
+    intervalMin?: number;
+    allDay?: boolean;
+    silentWhenEmpty?: boolean;
+    workStart?: string;
+    workEnd?: string;
+    weekdaysOnly?: boolean;
+    extraArgs?: string;
+  }) => Promise<PatrolListResult>;
+  togglePatrolSchedule: (payload: { key: string; enabled: boolean }) => Promise<PatrolListResult>;
+  runPatrolNow: (payload: { key: string; extraArgs?: string }) => Promise<PatrolListResult>;
+  deletePatrolSchedule: (payload: { key: string }) => Promise<PatrolListResult>;
   pickDirectory: (opts?: { title?: string; defaultPath?: string }) => Promise<{ canceled: boolean; path: string }>;
   openKnownPath: (key: 'home' | 'config' | 'data' | 'logs' | 'backups' | 'mcp') => Promise<{ ok: boolean; path?: string; error?: string }>;
   setOverlayDimmed?: (dimmed: boolean) => Promise<{ ok: boolean }>;
+  getUpdateState?: () => Promise<AppUpdateState | null>;
+  checkForUpdates?: (opts?: { manual?: boolean }) => Promise<{ ok: boolean; hasUpdate?: boolean; error?: string; state?: AppUpdateState }>;
+  downloadUpdate?: () => Promise<{ ok: boolean; filePath?: string; checksumVerified?: boolean; error?: string; state?: AppUpdateState }>;
+  cancelUpdateDownload?: () => Promise<{ ok: boolean }>;
+  installUpdate?: () => Promise<{ ok: boolean; canceled?: boolean; error?: string; state?: AppUpdateState }>;
+  ignoreUpdateVersion?: (opts?: { version?: string; clear?: boolean }) => Promise<{ ok: boolean; state?: AppUpdateState }>;
+  openReleasePage?: () => Promise<{ ok: boolean; url?: string; error?: string }>;
+  openChangelogPage?: () => Promise<{ ok: boolean; url?: string; error?: string }>;
   quitSafely: () => Promise<{ ok: boolean }>;
   onRuntimeState: (cb: (state: SupervisorState) => void) => () => void;
   onVerifyCapture: (cb: (capture: VerifyCaptureEvent) => void) => () => void;
   onNavigate: (cb: (payload: { route: NavRoute }) => void) => () => void;
   onPrefsChanged: (cb: (prefs: DesktopPrefs) => void) => () => void;
+  onUpdateState?: (cb: (state: AppUpdateState) => void) => () => void;
 }
 
 declare global {

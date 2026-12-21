@@ -455,3 +455,45 @@ test('connection-test-log: 收到入站且任务仍在队列运行中返回 proc
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('connection-test-log: 识别 OA 缺少回调参数映射的残缺报文（missing_callback_fields）', () => {
+  const dir = makeTmpDir();
+  try {
+    const since = 1_700_000_500_000;
+    writeJsonl(path.join(dir, 'agent-requests.jsonl'), [
+      {
+        time: new Date(since + 400).toISOString(),
+        channel: 'weaver-oa',
+        stage: 'missing_callback_fields',
+        pathname: '/webhook/weaver-oa/oa-bot',
+        agentId: 'oa-bot',
+        eventType: null,
+        chatId: '',
+        senderId: '',
+        robotUid: '1797836191700024462',
+        robotName: '测试机器人2',
+        hasRobotToken: true,
+        bodyBytes: 207,
+        bodyKeys: ['dbgRequestId', 'robotCid', 'robotName', 'robotToken', 'robotUid'],
+      },
+    ]);
+
+    const res = inspectConnectionTestLogs({
+      logDir: dir,
+      channel: 'weaver-oa',
+      agentId: 'oa-bot',
+      webhookPath: '/webhook/weaver-oa/oa-bot',
+      since,
+      snapshot: { recentEvents: [], queue: { running: [], pending: [] } },
+      recentLogs: [],
+    });
+
+    assert.equal(res.status, 'failed');
+    assert.equal(res.reasonCode, 'missing_callback_fields');
+    assert.equal(res.receivedMessage, false);
+    assert.match(res.summary, /缺少事件类型与消息内容/);
+    assert.ok(res.hints.some((h) => h.includes('事件类型')));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

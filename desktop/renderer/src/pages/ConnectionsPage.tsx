@@ -1,4 +1,5 @@
 import {
+  findLocalBotBindings,
   getPlatformRobotName,
   resolveLocalBotDisplay,
   resolveOaCallbackUrl,
@@ -20,6 +21,7 @@ import {
   ShieldCheck,
   Sliders,
   Trash2,
+  Unlink,
 } from 'lucide-react';
 import type {
   BackupManifest,
@@ -60,6 +62,10 @@ export function ConnectionsPage({
   onConfigUpdated,
 }: ConnectionsPageProps) {
   const [confirmDelete, setConfirmDelete] = useState<ConnectionView | null>(null);
+  const [unbindTarget, setUnbindTarget] = useState<ConnectionView | null>(null);
+  const [unbindAlsoDelete, setUnbindAlsoDelete] = useState(false);
+  const [unbindBusy, setUnbindBusy] = useState(false);
+  const [unbindError, setUnbindError] = useState('');
   const [testTarget, setTestTarget] = useState<ConnectionTestTarget | null>(null);
 
   // 高级设置 · 并发、项目文件、群回复与 Mira 调用方式
@@ -222,10 +228,57 @@ export function ConnectionsPage({
       if (res.config && res.backups && res.runtimeState) {
         onConfigUpdated({ config: res.config, backups: res.backups, runtimeState: res.runtimeState });
       }
+      void onRefreshDiscover();
       setFeedback({ kind: 'ok', text: `已从本机移除连接登记 ${target.id}，原配置已自动备份。` });
     } catch (e) {
       setConfirmDelete(null);
       setFeedback({ kind: 'danger', text: `移除连接异常：${e instanceof Error ? e.message : String(e)}` });
+    }
+  }
+
+  function openUnbindModal(conn: ConnectionView) {
+    setFeedback(null);
+    setUnbindError('');
+    setUnbindAlsoDelete(false);
+    setUnbindTarget(conn);
+  }
+
+  async function handleConfirmUnbind() {
+    if (!unbindTarget) return;
+    const target = unbindTarget;
+    setUnbindBusy(true);
+    setUnbindError('');
+    setFeedback(null);
+    try {
+      const res = unbindAlsoDelete
+        ? await window.chatDevDesktop.deleteConnection({
+            id: target.id,
+            expectedMtimeMs: config.files.agents.mtimeMs,
+          })
+        : await window.chatDevDesktop.unbindConnection({
+            id: target.id,
+            expectedMtimeMs: config.files.agents.mtimeMs,
+          });
+      if (!res.ok) {
+        setUnbindError(res.error || '断开连接失败');
+        return;
+      }
+      setUnbindTarget(null);
+      if (res.config && res.backups && res.runtimeState) {
+        onConfigUpdated({ config: res.config, backups: res.backups, runtimeState: res.runtimeState });
+      }
+      void onRefreshDiscover();
+      const localDisplay = resolveLocalBotDisplay(discovered, target.localTarget.tool, target.localTarget.botId);
+      setFeedback({
+        kind: 'ok',
+        text: unbindAlsoDelete
+          ? `已断开并移除连接「${getPlatformRobotName(target)}」，本地助手「${localDisplay.name}」已释放为空闲可选。`
+          : `已断开「${getPlatformRobotName(target)}」与本地助手「${localDisplay.name}」的关联，该助手现已空闲可重新绑定。`,
+      });
+    } catch (e) {
+      setUnbindError(`断开连接异常：${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setUnbindBusy(false);
     }
   }
 
@@ -399,7 +452,17 @@ export function ConnectionsPage({
                       </td>
                       <td>
                         <div className="actions">
-                          <button type="button" className="btn btn-sm" onClick={() => openTestModal(c)}>
+                          <button
+                            type="button"
+                            className="btn btn-sm"
+                            disabled={c.draft || !c.enabled}
+                            title={
+                              c.draft
+                                ? '请先完成配置并启用后再测试连接'
+                                : (!c.enabled ? '请先启用该连接后再测试连接' : '测试连接')
+                            }
+                            onClick={() => openTestModal(c)}
+                          >
                             <ShieldCheck size={13} /> 测试连接
                           </button>
                           <button type="button" className="btn btn-sm" onClick={() => onOpenWizard(c)}>
@@ -419,6 +482,12 @@ export function ConnectionsPage({
                                 label: '安全换绑助手',
                                 icon: Repeat,
                                 onClick: () => openRebindModal(c),
+                              }] : []),
+                              ...(c.localTarget.botId ? [{
+                                id: 'unbind',
+                                label: '断开连接（解除关联）',
+                                icon: Unlink,
+                                onClick: () => openUnbindModal(c),
                               }] : []),
                               ...(fullUrl ? [{
                                 id: 'copy',
@@ -601,51 +670,67 @@ export function ConnectionsPage({
                 </div>
               </div>
 
-              <div className="row-between">
-                <div className="row-wrap">
-                  <strong>本地工具</strong>
-                  <SegmentedControl
-                    options={[
-                      { value: 'mira', label: 'Mira' },
-                      { value: 'openbot', label: 'OpenBot' },
-                    ]}
-                    value={rebindTool}
-                    onChange={(nextTool) => {
-                      setRebindTool(nextTool);
-                      setRebindBot(rebindTarget.localTarget.tool === nextTool ? rebindTarget.localTarget.botId : '');
-                      setRebindRoom('');
-                      setRebindAs('');
-                      setManualBotInput(false);
-                    }}
-                  />
-                  <span className={rebindToolInfo?.running ? 'pill ok' : 'pill warn'}>
-                    {rebindToolInfo?.running ? '运行中' : rebindToolInfo?.installed ? '未运行' : '未检测到'}
-                  </span>
-                </div>
-                <div className="row">
-                  {rebindTool === 'mira' && (
-                    <SegmentedControl
-                      options={[
-                        { value: 'chat', label: '助手聊天窗口' },
-                        { value: 'session', label: '工作台会话' },
-                      ]}
-                      value={rebindMiraMode}
-                      onChange={setRebindMiraMode}
-                    />
-                  )}
-                  <button className="btn btn-sm" onClick={() => void onRefreshDiscover()}>
-                    <RefreshCw size={12} /> 刷新列表
-                  </button>
-                  <button className="btn btn-sm" onClick={() => setManualBotInput((v) => !v)}>
-                    {manualBotInput ? '点选列表' : '手动填写'}
-                  </button>
-                </div>
-              </div>
+              {(() => {
+                const candidateTools = new Set<'mira' | 'openbot'>();
+                if (config.system.agentBackend === 'openbot') candidateTools.add('openbot');
+                else if (config.system.agentBackend === 'mira') candidateTools.add('mira');
+                if (rebindTarget.localTarget.tool === 'mira' || rebindTarget.localTarget.tool === 'openbot') {
+                  candidateTools.add(rebindTarget.localTarget.tool);
+                }
+                if (candidateTools.size === 0) candidateTools.add(rebindTool);
+                const toolOptions = [...candidateTools].map((t) => ({
+                  value: t,
+                  label: toolNames[t] || t,
+                }));
+                return (
+                  <div className="row-between">
+                    <div className="row-wrap">
+                      <strong>本地工具</strong>
+                      {toolOptions.length > 1 ? (
+                        <SegmentedControl
+                          options={toolOptions}
+                          value={rebindTool}
+                          onChange={(nextTool) => {
+                            setRebindTool(nextTool);
+                            setRebindBot(rebindTarget.localTarget.tool === nextTool ? rebindTarget.localTarget.botId : '');
+                            setRebindRoom('');
+                            setRebindAs('');
+                            setManualBotInput(false);
+                          }}
+                        />
+                      ) : (
+                        <span className="pill ink">{toolNames[rebindTool] || rebindTool}</span>
+                      )}
+                      <span className={rebindToolInfo?.running ? 'pill ok' : 'pill warn'}>
+                        {rebindToolInfo?.running ? '运行中' : rebindToolInfo?.installed ? '未运行' : '未检测到'}
+                      </span>
+                    </div>
+                    <div className="row">
+                      {rebindTool === 'mira' && (
+                        <SegmentedControl
+                          options={[
+                            { value: 'chat', label: '助手聊天窗口' },
+                            { value: 'session', label: '工作台会话' },
+                          ]}
+                          value={rebindMiraMode}
+                          onChange={setRebindMiraMode}
+                        />
+                      )}
+                      <button className="btn btn-sm" onClick={() => void onRefreshDiscover()}>
+                        <RefreshCw size={12} /> 刷新列表
+                      </button>
+                      <button className="btn btn-sm" onClick={() => setManualBotInput((v) => !v)}>
+                        {manualBotInput ? '点选列表' : '手动填写'}
+                      </button>
+                    </div>
+                  </div>
+                );
+              })()}
 
               {!manualBotInput && rebindToolInfo && rebindToolInfo.bots.length > 0 ? (
                 <div className="grid-2">
                   {rebindToolInfo.bots.map((bot) => {
-                    const otherBounds = bot.boundTo.filter((b) => b.id !== rebindTarget.id);
+                    const otherBounds = findLocalBotBindings(config.connections, rebindTool, bot.id, rebindTarget.id);
                     const isBoundByOther = otherBounds.length > 0;
                     return (
                       <OptionCard
@@ -655,7 +740,7 @@ export function ConnectionsPage({
                         title={bot.name}
                         badge={
                           isBoundByOther
-                            ? <span className="pill warn">已被 {otherBounds.map((b) => b.name).join('、')} 绑定</span>
+                            ? <span className="pill warn">已被 {otherBounds.map((b) => getPlatformRobotName(b)).join('、')} 绑定</span>
                             : <span className="pill ok">空闲可选</span>
                         }
                         description={<span className="mono">ID: {bot.id}</span>}
@@ -683,7 +768,65 @@ export function ConnectionsPage({
                 onClick={() => void handleConfirmRebind()}
               >
                 <Repeat size={14} />
-                {rebindBusy ? '正在安全换绑...' : `确认换绑到 ${rebindTool} / ${rebindBot || '...'}`}
+                {rebindBusy
+                  ? '正在安全换绑...'
+                  : `确认换绑到 ${toolNames[rebindTool] || rebindTool} / ${(rebindBot && resolveLocalBotDisplay(discovered, rebindTool, rebindBot).name) || '...'}`}
+              </button>
+            </div>
+          </>
+        )}
+      </Modal>
+
+      {/* 断开连接（解除平台机器人与本地助手关联）弹窗 */}
+      <Modal
+        open={Boolean(unbindTarget)}
+        onClose={() => setUnbindTarget(null)}
+        closeDisabled={unbindBusy}
+        title={
+          <>
+            <Unlink size={16} /> 断开连接：{unbindTarget ? getPlatformRobotName(unbindTarget) : ''}
+          </>
+        }
+      >
+        {unbindTarget && (
+          <>
+            <div className="modal-body stack-sm">
+              {unbindError && (
+                <div className="alert danger" role="alert" style={{ padding: '10px 12px' }}>
+                  {unbindError}
+                </div>
+              )}
+              <div>
+                确定要断开 <strong>{getPlatformRobotName(unbindTarget)}</strong> 与本地助手{' '}
+                <strong>
+                  {resolveLocalBotDisplay(discovered, unbindTarget.localTarget.tool, unbindTarget.localTarget.botId).name}
+                </strong>{' '}
+                的关联吗？
+              </div>
+              <div className="muted" style={{ fontSize: 12.5 }}>
+                断开后将立即释放该本地助手为空闲可选，并清空旧会话，方便你将其关联到新的平台机器人。
+              </div>
+              <label className="row" style={{ gap: 8, marginTop: 4, fontSize: 13, cursor: 'pointer' }}>
+                <input
+                  type="checkbox"
+                  style={{ width: 'auto' }}
+                  checked={unbindAlsoDelete}
+                  disabled={unbindBusy}
+                  onChange={(e) => setUnbindAlsoDelete(e.target.checked)}
+                />
+                <span>同时从本机移除这条连接记录（不勾选则保留机器人回调与密钥为待关联草稿）</span>
+              </label>
+            </div>
+            <div className="modal-footer">
+              <button type="button" className="btn" disabled={unbindBusy} onClick={() => setUnbindTarget(null)}>取消</button>
+              <button
+                type="button"
+                className={`btn ${unbindAlsoDelete ? 'btn-danger' : 'btn-primary'}`}
+                disabled={unbindBusy}
+                onClick={() => void handleConfirmUnbind()}
+              >
+                <Unlink size={14} />
+                {unbindBusy ? '正在断开...' : (unbindAlsoDelete ? '断开并移除连接' : '确认断开关联')}
               </button>
             </div>
           </>

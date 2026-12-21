@@ -124,7 +124,7 @@ export function GroupsPage({ config, runtime, onNavigate, onConfigUpdated }: Gro
   // 手工验证发信
   const [sendTarget, setSendTarget] = useState<GroupView | null>(null);
   const [sendAgentId, setSendAgentId] = useState('');
-  const [sendText, setSendText] = useState('ChatDevAgent 联调测试消息');
+  const [sendText, setSendText] = useState('ChatBotLink（鹊桥）联调测试消息');
   const [sendConfirmed, setSendConfirmed] = useState(false);
 
   // 删除确认

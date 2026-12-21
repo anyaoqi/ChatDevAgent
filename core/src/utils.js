@@ -320,6 +320,8 @@ function spawnCapture(command, args = [], opts = {}) {
     label = command,
     windowsHide = true,
     signal,
+    stopOnStdout,
+    stopGraceMs = 400,
   } = opts;
 
   return new Promise((resolve) => {
@@ -371,24 +373,32 @@ function spawnCapture(command, args = [], opts = {}) {
     }
 
     const killProcessTree = () => {
+      try { child.stdin?.destroy(); } catch { /* 忽略 */ }
+      try { child.stdout?.destroy(); } catch { /* 忽略 */ }
+      try { child.stderr?.destroy(); } catch { /* 忽略 */ }
       try {
         if (process.platform === 'win32' && child.pid) {
-          spawn('taskkill', ['/T', '/F', '/PID', String(child.pid)], { windowsHide: true, stdio: 'ignore' });
+          const killer = spawn('taskkill', ['/T', '/F', '/PID', String(child.pid)], { windowsHide: true, stdio: 'ignore' });
+          killer.unref();
         }
         child.kill();
+        child.unref();
       } catch { /* 忽略 */ }
     };
 
     let timer = null;
+    let earlyTimer = null;
     const onAbort = () => {
       if (finished) return;
       finished = true;
       if (timer) clearTimeout(timer);
+      if (earlyTimer) clearTimeout(earlyTimer);
       killProcessTree();
       resolve({ ok: false, code: -1, timedOut: false, aborted: true, stdout, stderr, error: `${label} 已中止` });
     };
     const cleanupHooks = () => {
       if (timer) clearTimeout(timer);
+      if (earlyTimer) clearTimeout(earlyTimer);
       if (signal && typeof signal.removeEventListener === 'function') {
         signal.removeEventListener('abort', onAbort);
       }
@@ -412,6 +422,20 @@ function spawnCapture(command, args = [], opts = {}) {
         const slice = d.length > remain ? d.subarray(0, remain) : d;
         stdoutBytes += slice.length;
         stdout += slice.toString('utf8');
+        if (!finished && !earlyTimer && typeof stopOnStdout === 'function') {
+          let matched = false;
+          try { matched = Boolean(stopOnStdout(stdout)); } catch { /* 忽略判定异常 */ }
+          if (matched) {
+            const grace = Math.max(50, Number(stopGraceMs) || 400);
+            earlyTimer = setTimeout(() => {
+              if (finished) return;
+              finished = true;
+              cleanupHooks();
+              killProcessTree();
+              resolve({ ok: true, code: 0, timedOut: false, earlyMatched: true, stdout, stderr, error: null });
+            }, grace);
+          }
+        }
       });
     }
     if (child.stderr) {

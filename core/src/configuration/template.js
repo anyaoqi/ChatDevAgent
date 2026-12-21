@@ -138,7 +138,7 @@ function exportSanitizedTemplate(homeDir, { templateName = '', description = '' 
   const template = {
     format: TEMPLATE_FORMAT,
     version: TEMPLATE_VERSION,
-    templateName: String(templateName || 'ChatDevAgent 团队协作模板').trim(),
+    templateName: String(templateName || 'ChatBotLink（鹊桥）团队协作模板').trim(),
     description: String(description || '脱敏团队模板（不含凭证、本机路径、人员与群标识；导入后需由使用者选择本地机器人、Bot 与仓库路径）').trim(),
     exportedAt: new Date().toISOString(),
     systemPolicy: {

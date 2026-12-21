@@ -1653,30 +1653,42 @@ async function runInChatMode(cliPath, promptText, file, images, config, ctx = {}
     clearActiveWatchPendingChoice(target.room, ctx?.chatId, ctx?.senderId);
   }
 
+  const hasValidPostAck = (rawOut) => {
+    const j = extractJson(rawOut);
+    return Boolean(j?.ok && parsePositiveSeq(j.seq) !== null);
+  };
+
   const postRes = await spawnCapture(cliPath, postArgs, {
     cwd: config.agentCwd || process.cwd(),
     shell: false,
     timeoutMs: 30000,
     stdinText: neutralizeChatMentions(outgoingText, target.chatDir),
     label: 'mirasim-chat-post',
+    stopOnStdout: hasValidPostAck,
+    stopGraceMs: 500,
   });
 
-  if (postRes.timedOut || !postRes.ok) {
+  const posted = extractJson(postRes.stdout);
+  const reqSeq = parsePositiveSeq(posted?.seq);
+
+  if (posted?.ok && reqSeq !== null) {
+    if (postRes.earlyMatched || postRes.timedOut || !postRes.ok) {
+      console.log(`[Mira chat post] 已收到有效回执 seq=${reqSeq}（${postRes.earlyMatched ? '进程退出挂起已自动收尾' : `退出异常 code=${postRes.code} timedOut=${Boolean(postRes.timedOut)}`}），继续等待助手回复`);
+    }
+  } else if (postRes.timedOut || !postRes.ok) {
     const rawErr = (postRes.stderr || postRes.stdout || postRes.error || '').toString().trim().slice(-300);
     return {
       ok: false,
+      noSessionRetry: true,
       error: `发送消息到 Mira 助手窗口失败: ${rawErr || `退出码 ${postRes.code}`}`,
       stdout: postRes.stdout,
       stderr: postRes.stderr,
       promptFile: file,
     };
-  }
-
-  const posted = extractJson(postRes.stdout);
-  const reqSeq = Number(posted?.seq);
-  if (!posted?.ok || !Number.isFinite(reqSeq)) {
+  } else {
     return {
       ok: false,
+      noSessionRetry: true,
       error: `无法解析 Mira chat post 返回: ${String(postRes.stdout || '').trim().slice(-300)}`,
       stdout: postRes.stdout,
       stderr: postRes.stderr,
@@ -1899,6 +1911,7 @@ async function runInChatMode(cliPath, promptText, file, images, config, ctx = {}
 
   return {
     ok: false,
+    noSessionRetry: true,
     error: `等待 Mira 助手（${target.room}）回复超时（${Math.round(timeoutMs / 60000)} 分钟），请确认 Mira 桌面端正在运行`,
     stdout: JSON.stringify(collectedEvents.slice(-5)),
     stderr: lastStderr,

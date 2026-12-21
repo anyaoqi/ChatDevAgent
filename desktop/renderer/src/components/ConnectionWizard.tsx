@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -10,17 +10,21 @@ import {
   RefreshCw,
   Save,
   ShieldCheck,
+  Unlink,
   X,
 } from 'lucide-react';
 import type {
   BackupManifest,
+  ChannelBotProfileResult,
   ConfigurationSnapshot,
   ConnectionView,
+  DiscoveredBotItem,
   DiscoveredToolsResult,
   OaRobotSecurityConfig,
   SupervisorState,
 } from '../types/desktop';
 import {
+  findLocalBotBindings,
   getPlatformRobotName,
   normalizePublicBaseUrl,
   platforms,
@@ -174,7 +178,17 @@ export function ConnectionWizard({
   const [contextWorktree, setContextWorktree] = useState(true);
   const [requirePublicTag, setRequirePublicTag] = useState(false);
 
-  // 独立测试连接弹窗
+  // 平台机器人名称自动获取
+  const [botProfile, setBotProfile] = useState<ChannelBotProfileResult | null>(null);
+  const [loadingBotProfile, setLoadingBotProfile] = useState(false);
+
+  // Step 2 快捷断开原连接释放本地助手
+  const [releaseTarget, setReleaseTarget] = useState<{ bot: DiscoveredBotItem; bindings: ConnectionView[] } | null>(null);
+  const [releaseAlsoDelete, setReleaseAlsoDelete] = useState(false);
+  const [releaseBusy, setReleaseBusy] = useState(false);
+  const [releaseError, setReleaseError] = useState('');
+
+  // 独立测试连接弹窗（仅已启用连接开放）
   const [testModalOpen, setTestModalOpen] = useState(false);
 
   const [saving, setSaving] = useState(false);
@@ -188,6 +202,9 @@ export function ConnectionWizard({
   });
   const initializedKeyRef = useRef<string | null>(null);
   const persistedConnIdRef = useRef<string | null>(null);
+  const botProfileSeqRef = useRef(0);
+  const nameTouchedRef = useRef(false);
+  nameTouchedRef.current = nameTouched;
 
   const recommendedIp = discovered?.networkInterfaces?.[0]?.address || '';
 
@@ -196,7 +213,10 @@ export function ConnectionWizard({
     if (!open) {
       initializedKeyRef.current = null;
       persistedConnIdRef.current = null;
+      botProfileSeqRef.current += 1;
       setTestModalOpen(false);
+      setReleaseTarget(null);
+      setBotProfile(null);
       return;
     }
     const initKey = `${editingConnection?.id || '__new__'}|${defaultPlatform}|${presetBot}`;
@@ -214,6 +234,8 @@ export function ConnectionWizard({
     setStep(1);
     setErrorMsg('');
     setTestModalOpen(false);
+    setReleaseTarget(null);
+    setBotProfile(null);
 
     const activeBackend: 'mira' | 'openbot' = config.system.agentBackend === 'openbot' ? 'openbot' : 'mira';
 
@@ -223,10 +245,14 @@ export function ConnectionWizard({
         : 'weaver-oa') as PlatformId;
       setPlatform(editPlat);
       const binding = editingConnection.channelBindings[editPlat];
-      const preferredName = binding?.name || editingConnection.name || '';
+      const bindingName = String(binding?.name || '').trim();
+      const topName = String(editingConnection.name || '').trim();
+      const preferredName = (bindingName && bindingName !== editingConnection.id)
+        ? bindingName
+        : (topName && topName !== editingConnection.id ? topName : '');
       setConnId(editingConnection.id);
       setConnName(preferredName);
-      setNameTouched(!editingConnection.draft && Boolean(preferredName));
+      setNameTouched(!editingConnection.draft && Boolean(topName && bindingName && topName !== bindingName));
       setSourceType(editingConnection.sourceType === 'personal' ? 'personal' : 'org');
       setRobotUid(binding?.uid || '');
       setWebhookPath(binding?.webhookPath || `/webhook/weaver-oa/${editingConnection.id}`);
@@ -292,7 +318,8 @@ export function ConnectionWizard({
       setLocalTool(activeBackend);
       setLocalBot(presetBot);
       const bot = discovered?.tools[activeBackend].bots.find((item) => item.id === presetBot);
-      setConnName(bot?.name || '');
+      // 不把本地助手名预填为平台机器人连接名；交由平台机器人名称自动获取或用户手动填写
+      setConnName('');
       setNameTouched(false);
       setMiraChatRoom(bot?.roomId || '');
       setMiraChatAs(bot?.peerUid || '');
@@ -301,6 +328,54 @@ export function ConnectionWizard({
       setMiraMode('chat');
     }
   }, [open, editingConnection, defaultPlatform, config, existingIds, presetBot, discovered]);
+
+  const loadPlatformBotProfile = useCallback(async (targetPlatform: PlatformId, targetId: string, targetPath: string) => {
+    if (typeof window.chatDevDesktop?.fetchChannelBotProfile !== 'function') return;
+    const seq = ++botProfileSeqRef.current;
+    setLoadingBotProfile(true);
+    try {
+      const res = await window.chatDevDesktop.fetchChannelBotProfile({
+        channelId: targetPlatform,
+        agentId: targetId.trim(),
+        webhookPath: targetPlatform === 'weaver-oa' ? targetPath.trim() : '',
+      });
+      if (seq !== botProfileSeqRef.current) return;
+      setBotProfile(res);
+      if (res.ok && res.name && !nameTouchedRef.current) {
+        setConnName(res.name);
+      }
+      if (res.ok && res.botId) {
+        setRobotUid((cur) => cur || res.botId);
+      }
+    } catch {
+      // 自动探测失败不阻断向导，用户仍可手填或留空
+    } finally {
+      if (seq === botProfileSeqRef.current) setLoadingBotProfile(false);
+    }
+  }, []);
+
+  // 打开向导、切换平台或进入第 3 步时自动拉取平台机器人名称
+  useEffect(() => {
+    if (!open) return;
+    if (step === 3 || platform === 'feishu' || platform === 'wechat') {
+      void loadPlatformBotProfile(platform, connId, webhookPath);
+    }
+  }, [open, step, platform, connId, webhookPath, loadPlatformBotProfile]);
+
+  // 运行期间若后台通过回调自动同步了平台机器人身份，在用户未手动改名时自动回填
+  useEffect(() => {
+    if (!open || !connId.trim()) return;
+    const liveConn = config.connections.find((c) => c.id === connId.trim());
+    const liveBinding = liveConn?.channelBindings?.[platform];
+    if (!liveBinding) return;
+    const syncedName = String(liveBinding.name || '').trim();
+    if (syncedName && syncedName !== connId.trim() && !nameTouchedRef.current) {
+      setConnName((cur) => (cur ? cur : syncedName));
+    }
+    if (liveBinding.uid) {
+      setRobotUid((cur) => cur || liveBinding.uid);
+    }
+  }, [open, config.connections, connId, platform]);
 
   const bodyRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -326,7 +401,14 @@ export function ConnectionWizard({
 
   const activeToolInfo = discovered?.tools?.[localTool] || null;
   const selectedBotMeta = activeToolInfo?.bots.find((b) => b.id === localBot) || null;
-  const effectiveName = connName.trim() || selectedBotMeta?.name || localBot.trim() || connId.trim();
+  const liveConn = config.connections.find((c) => c.id === connId.trim()) || null;
+  const liveBindingName = String(liveConn?.channelBindings?.[platform]?.name || '').trim();
+  const autoPlatformName = String(
+    botProfile?.name
+    || (liveBindingName && liveBindingName !== connId.trim() ? liveBindingName : '')
+    || '',
+  ).trim();
+  const effectiveName = connName.trim() || autoPlatformName || connId.trim();
   const activeRolePreset = ROLE_PRESETS.find((r) => r.key === rolePreset) || ROLE_PRESETS[0];
 
   function handleSelectPlatform(nextPlat: PlatformId) {
@@ -402,15 +484,21 @@ export function ConnectionWizard({
 
       const preset = ROLE_PRESETS.find((x) => x.key === rolePreset);
       const effectiveEnabled = asDraft ? false : (enabledOverride ?? true);
-      const finalName = effectiveName || connId.trim();
+      const typedName = connName.trim();
+      const isCustomName = Boolean(nameTouched && typedName && typedName !== autoPlatformName);
+      const finalName = typedName || autoPlatformName || connId.trim();
+      const finalRobotName = isCustomName
+        ? (platform === 'weaver-oa' && liveBindingName && liveBindingName !== connId.trim() ? liveBindingName : typedName)
+        : (autoPlatformName || '');
       const connRes = await window.chatDevDesktop.upsertConnection({
         connection: {
           id: connId.trim(),
           name: finalName,
+          customName: isCustomName,
           platform,
           sourceType,
           uid: robotUid.trim(),
-          robotName: finalName,
+          robotName: finalRobotName,
           callbackIp: platform === 'weaver-oa' ? (effectiveIp !== '127.0.0.1' ? effectiveIp : undefined) : undefined,
           webhookPath: platform === 'weaver-oa' ? (webhookPath.trim() || `/webhook/weaver-oa/${connId.trim()}`) : undefined,
           ...(platform === 'weaver-oa' ? {
@@ -463,7 +551,59 @@ export function ConnectionWizard({
     }
   }
 
+  async function handleConfirmReleaseBot() {
+    if (!releaseTarget) return;
+    setReleaseBusy(true);
+    setReleaseError('');
+    try {
+      let latestMtime = agentsVersion.current;
+      let latestPayload: {
+        config: ConfigurationSnapshot;
+        backups: BackupManifest[];
+        runtimeState: SupervisorState;
+      } | null = null;
+      for (const boundConn of releaseTarget.bindings) {
+        const res = releaseAlsoDelete
+          ? await window.chatDevDesktop.deleteConnection({
+              id: boundConn.id,
+              expectedMtimeMs: latestMtime,
+            })
+          : await window.chatDevDesktop.unbindConnection({
+              id: boundConn.id,
+              expectedMtimeMs: latestMtime,
+            });
+        if (!res.ok) {
+          setReleaseError(res.error || `断开原连接「${boundConn.id}」失败`);
+          return;
+        }
+        if (res.config && res.backups && res.runtimeState) {
+          latestMtime = res.config.files.agents.mtimeMs;
+          agentsVersion.current = latestMtime;
+          latestPayload = {
+            config: res.config,
+            backups: res.backups,
+            runtimeState: res.runtimeState,
+          };
+        }
+      }
+      if (latestPayload) {
+        onPersisted?.(latestPayload);
+      }
+      const releasedBot = releaseTarget.bot;
+      setLocalBot(releasedBot.id);
+      setMiraChatRoom(releasedBot.roomId || '');
+      setMiraChatAs(releasedBot.peerUid || '');
+      setReleaseTarget(null);
+      void onRefreshDiscover();
+    } catch (e) {
+      setReleaseError(`断开原连接异常：${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setReleaseBusy(false);
+    }
+  }
+
   const isEditingNonDraft = Boolean(editingConnection && !editingConnection.draft);
+  const canTestCurrentConnection = Boolean(isEditingNonDraft && editingConnection?.enabled);
   const canProceedStep1 = Boolean(connId.trim());
   const canProceedStep2 = Boolean(localTool && localBot.trim());
   const canJumpToStep = (targetStep: 1 | 2 | 3) => {
@@ -476,14 +616,16 @@ export function ConnectionWizard({
     return targetStep <= step;
   };
 
-  const hasAvailableBots = Boolean(activeToolInfo?.bots.some((b) => b.boundTo.every((x) => x.id === connId)));
+  const hasAvailableBots = Boolean(activeToolInfo?.bots.some((b) => (
+    findLocalBotBindings(config.connections, localTool, b.id, connId).length === 0
+  )));
 
   return (
     <Modal
       open={open}
       onClose={onClose}
-      closeDisabled={saving}
-      closeOnEscape={!saving && !testModalOpen}
+      closeDisabled={saving || releaseBusy}
+      closeOnEscape={!saving && !testModalOpen && !releaseTarget}
       panelClassName="wide"
       ariaLabel={editingConnection ? '编辑连接' : '新建连接'}
     >
@@ -596,6 +738,9 @@ export function ConnectionWizard({
                         maskedSecret={editingConnection?.channelBindings['weaver-oa']?.hasCallbackSecret ? '独立密钥（已保存，安全脱敏）' : (config.env.CALLBACK_SECRET?.present ? config.env.CALLBACK_SECRET.value : undefined)}
                         individual={editingConnection?.channelBindings['weaver-oa']?.hasCallbackSecret}
                       />
+                      <div className="muted" style={{ fontSize: 12 }}>
+                        提示：在 OA 后台配置回调时，请同时配置事件订阅与回调参数（事件类型、触发群组、触发人、消息内容、触发内容、@人员列表、对话人、消息来源），否则 OA 仅推送机器人基础信息无法触发回复。
+                      </div>
                       {(showCallbackConfig || resolvedCallback.source === 'lan_fallback') && (
                         <div className="stack-sm" style={{ padding: '10px 12px', borderRadius: 8, background: 'var(--bg-subtle)', border: '1px solid var(--border)' }}>
                           <div className="field-grid">
@@ -741,35 +886,48 @@ export function ConnectionWizard({
                   <>
                     <div className="grid-2">
                       {activeToolInfo.bots.map((bot) => {
-                        const otherBindings = bot.boundTo.filter((b) => b.id !== connId);
+                        const otherBindings = findLocalBotBindings(config.connections, localTool, bot.id, connId);
                         const isBoundByOther = otherBindings.length > 0;
+                        const boundNames = otherBindings.map((b) => getPlatformRobotName(b)).join('、');
                         return (
-                          <OptionCard
-                            key={bot.id}
-                            selected={localBot === bot.id}
-                            disabled={isBoundByOther}
-                            title={bot.name}
-                            badge={
-                              isBoundByOther
-                                ? <span className="pill warn">已被 {otherBindings.map((b) => b.name).join('、')} 绑定</span>
-                                : <span className="pill ok">空闲可选</span>
-                            }
-                            description={<span className="mono">ID: {bot.id}{bot.roomId ? ' · 房间已自动匹配' : ''}</span>}
-                            onClick={() => {
-                              setLocalBot(bot.id);
-                              setMiraChatRoom(bot.roomId || '');
-                              setMiraChatAs(bot.peerUid || '');
-                              if (!nameTouched) {
-                                setConnName(bot.name || bot.id);
+                          <div key={bot.id} className="stack-sm" style={{ gap: 6 }}>
+                            <OptionCard
+                              selected={localBot === bot.id}
+                              disabled={isBoundByOther}
+                              title={bot.name}
+                              badge={
+                                isBoundByOther
+                                  ? <span className="pill warn">已被 {boundNames} 绑定</span>
+                                  : <span className="pill ok">空闲可选</span>
                               }
-                            }}
-                          />
+                              description={<span className="mono">ID: {bot.id}{bot.roomId ? ' · 房间已自动匹配' : ''}</span>}
+                              onClick={() => {
+                                setLocalBot(bot.id);
+                                setMiraChatRoom(bot.roomId || '');
+                                setMiraChatAs(bot.peerUid || '');
+                              }}
+                            />
+                            {isBoundByOther && (
+                              <button
+                                type="button"
+                                className="btn btn-sm"
+                                style={{ alignSelf: 'flex-start' }}
+                                onClick={() => {
+                                  setReleaseError('');
+                                  setReleaseAlsoDelete(false);
+                                  setReleaseTarget({ bot, bindings: otherBindings });
+                                }}
+                              >
+                                <Unlink size={12} /> 断开「{boundNames}」并释放此助手
+                              </button>
+                            )}
+                          </div>
                         );
                       })}
                     </div>
                     {!hasAvailableBots && (
                       <div className="alert warn" style={{ padding: '9px 12px', fontSize: 12.5 }}>
-                        当前发现的助手均已被其他连接绑定，请前往 {toolNames[localTool]} 新建助手后点击「重新查找」。
+                        当前发现的助手均已被其他连接绑定；你可以点击对应助手下方的「断开并释放」，或前往 {toolNames[localTool]} 新建助手后点击「重新查找」。
                       </div>
                     )}
                   </>
@@ -781,9 +939,7 @@ export function ConnectionWizard({
                         <input
                           value={localBot}
                           onChange={(e) => {
-                            const val = e.target.value;
-                            setLocalBot(val);
-                            if (!nameTouched) setConnName(val);
+                            setLocalBot(e.target.value);
                           }}
                           placeholder={localTool === 'mira' ? 'dev-agent' : '开发Agent'}
                         />
@@ -832,20 +988,43 @@ export function ConnectionWizard({
                 </div>
                 <div className="card-body stack">
                   <div className="field">
-                    <label>连接展示名称</label>
+                    <div className="row-between">
+                      <label style={{ margin: 0 }}>
+                        连接展示名称
+                        {autoPlatformName && !nameTouched && (
+                          <span className="pill ok" style={{ marginLeft: 8 }}>已自动获取平台名称 · 可手动修改</span>
+                        )}
+                      </label>
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-ghost"
+                        disabled={loadingBotProfile}
+                        onClick={() => {
+                          setNameTouched(false);
+                          void loadPlatformBotProfile(platform, connId, webhookPath);
+                        }}
+                      >
+                        <RefreshCw size={12} /> {loadingBotProfile ? '获取中...' : '重新获取平台名称'}
+                      </button>
+                    </div>
                     <input
                       value={connName}
                       onChange={(e) => {
                         setNameTouched(true);
                         setConnName(e.target.value);
                       }}
-                      placeholder={selectedBotMeta?.name || localBot || connId}
+                      placeholder={
+                        autoPlatformName
+                          || (platform === 'weaver-oa'
+                            ? '留空将在启用并收到首条消息后自动同步 OA 机器人名称，或手动输入'
+                            : `留空将使用默认标识 ${connId}`)
+                      }
                     />
-                    {platform === 'weaver-oa' && (
-                      <div className="muted" style={{ fontSize: 12 }}>
-                        若为新接入的 OA 机器人，启用或点击「测试连接」收到首次消息后，将自动识别并同步 OA 机器人名称、ID 与空缺凭证。
-                      </div>
-                    )}
+                    <div className="muted" style={{ fontSize: 12 }}>
+                      {botProfile?.note || (platform === 'weaver-oa'
+                        ? '泛微 OA 启用后收到首次回调消息时，将自动识别并同步 OA 机器人名称、ID 与空缺凭证；如已手动输入名称则优先保留你的自定义名称。'
+                        : '留空将使用自动获取的平台机器人名称或连接标识，你也可以随时手动修改。')}
+                    </div>
                   </div>
 
                   <div className="stack-sm" style={{ fontSize: 13 }}>
@@ -932,7 +1111,9 @@ export function ConnectionWizard({
               </div>
 
               <div className="muted" style={{ fontSize: 12.5 }}>
-                启用后按默认范围生效；如需调整并发与策略可在「连接管理」修改，如需限定适用群、权限或代答请前往「群聊配置」，项目仓库请前往「项目管理」。
+                {canTestCurrentConnection
+                  ? '保存后即时生效；如需调整并发与策略可在「连接管理」修改，如需限定适用群、权限或代答请前往「群聊配置」。'
+                  : '点击「启用连接」后即可在「连接管理」列表中对该连接发起「测试连接」验证收发。'}
               </div>
             </div>
           )}
@@ -983,14 +1164,16 @@ export function ConnectionWizard({
               </button>
             ) : (
               <>
-                <button
-                  type="button"
-                  className="btn"
-                  disabled={saving || !canProceedStep1 || !canProceedStep2}
-                  onClick={() => setTestModalOpen(true)}
-                >
-                  <ShieldCheck size={14} /> 测试连接
-                </button>
+                {canTestCurrentConnection && (
+                  <button
+                    type="button"
+                    className="btn"
+                    disabled={saving || !canProceedStep1 || !canProceedStep2}
+                    onClick={() => setTestModalOpen(true)}
+                  >
+                    <ShieldCheck size={14} /> 测试连接
+                  </button>
+                )}
                 <button
                   type="button"
                   className="btn btn-primary"
@@ -1009,37 +1192,82 @@ export function ConnectionWizard({
           </div>
         </div>
 
-      <ConnectionTestModal
-        open={testModalOpen}
-        target={{
-          id: connId.trim(),
-          name: effectiveName,
-          platform,
-          localTool,
-          localBot: localBot.trim(),
-          webhookUrl: platform === 'weaver-oa' ? fullWebhookUrl : undefined,
-          callbackSource: platform === 'weaver-oa' ? resolvedCallback.source : undefined,
-          hasCallbackSecret: Boolean(callbackSecret || editingConnection?.channelBindings['weaver-oa']?.hasCallbackSecret),
-          oaSecurity: platform === 'weaver-oa' ? oaSecurity : undefined,
-          hasSignSecret: Boolean(oaSignSecret.trim() || editingConnection?.channelBindings['weaver-oa']?.hasSignSecret),
-          hasWebhookToken: Boolean(oaWebhookUrl.trim() || editingConnection?.channelBindings['weaver-oa']?.hasWebhookToken),
-        }}
-        config={config}
-        runtime={runtime}
-        discovered={discovered}
-        onBeforeLiveProbe={async () => {
-          const saved = await persistConnection({ asDraft: false, enabledOverride: true });
-          if (saved?.config && saved.backups && saved.runtimeState) {
-            onPersisted?.({
-              config: saved.config,
-              backups: saved.backups,
-              runtimeState: saved.runtimeState,
-            });
-          }
-          return Boolean(saved);
-        }}
-        onClose={() => setTestModalOpen(false)}
-      />
+      {canTestCurrentConnection && (
+        <ConnectionTestModal
+          open={testModalOpen}
+          target={{
+            id: connId.trim(),
+            name: effectiveName,
+            platform,
+            localTool,
+            localBot: localBot.trim(),
+            webhookUrl: platform === 'weaver-oa' ? fullWebhookUrl : undefined,
+            callbackSource: platform === 'weaver-oa' ? resolvedCallback.source : undefined,
+            hasCallbackSecret: Boolean(callbackSecret || editingConnection?.channelBindings['weaver-oa']?.hasCallbackSecret),
+            oaSecurity: platform === 'weaver-oa' ? oaSecurity : undefined,
+            hasSignSecret: Boolean(oaSignSecret.trim() || editingConnection?.channelBindings['weaver-oa']?.hasSignSecret),
+            hasWebhookToken: Boolean(oaWebhookUrl.trim() || editingConnection?.channelBindings['weaver-oa']?.hasWebhookToken),
+          }}
+          config={config}
+          runtime={runtime}
+          discovered={discovered}
+          onClose={() => setTestModalOpen(false)}
+        />
+      )}
+
+      <Modal
+        open={Boolean(releaseTarget)}
+        onClose={() => setReleaseTarget(null)}
+        closeDisabled={releaseBusy}
+        backdropStyle={{ zIndex: 75 }}
+        title={
+          <>
+            <Unlink size={16} /> 断开原连接并释放本地助手：{releaseTarget?.bot.name || ''}
+          </>
+        }
+      >
+        {releaseTarget && (
+          <>
+            <div className="modal-body stack-sm">
+              {releaseError && (
+                <div className="alert danger" role="alert" style={{ padding: '10px 12px' }}>
+                  {releaseError}
+                </div>
+              )}
+              <div>
+                本地助手 <strong>{releaseTarget.bot.name}</strong> 当前正绑定在{' '}
+                <strong>{releaseTarget.bindings.map((b) => getPlatformRobotName(b)).join('、')}</strong>。
+                确认断开原关联并立即释放给当前新连接使用吗？
+              </div>
+              <div className="muted" style={{ fontSize: 12.5 }}>
+                断开过程将安全清空旧连接的会话，防止新旧机器人串话；原配置会自动备份。
+              </div>
+              <label className="row" style={{ gap: 8, marginTop: 4, fontSize: 13, cursor: 'pointer' }}>
+                <input
+                  type="checkbox"
+                  style={{ width: 'auto' }}
+                  checked={releaseAlsoDelete}
+                  disabled={releaseBusy}
+                  onChange={(e) => setReleaseAlsoDelete(e.target.checked)}
+                />
+                <span>同时移除原连接记录（不勾选则保留原机器人回调配置为待关联草稿）</span>
+              </label>
+            </div>
+            <div className="modal-footer">
+              <button type="button" className="btn" disabled={releaseBusy} onClick={() => setReleaseTarget(null)}>取消</button>
+              <button
+                type="button"
+                className={`btn ${releaseAlsoDelete ? 'btn-danger' : 'btn-primary'}`}
+                disabled={releaseBusy}
+                onClick={() => void handleConfirmReleaseBot()}
+              >
+                <Unlink size={14} />
+                {releaseBusy ? '正在断开...' : '确认断开并选用'}
+              </button>
+            </div>
+          </>
+        )}
+      </Modal>
     </Modal>
   );
 }

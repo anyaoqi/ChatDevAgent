@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { App } from './App';
 import type {
   BootstrapPayload,
@@ -271,6 +271,14 @@ function createMockDesktopApi(): ChatDevDesktopApi {
     inspectChannels: vi.fn().mockResolvedValue({}),
     installChannelSdk: vi.fn().mockResolvedValue({ ok: true }),
     testChannelAuth: vi.fn().mockResolvedValue({ ok: true }),
+    fetchChannelBotProfile: vi.fn().mockResolvedValue({
+      ok: true,
+      channelId: 'weaver-oa',
+      name: '',
+      botId: '',
+      source: 'awaiting_callback',
+      note: '泛微 OA 无提前反查机器人名称接口',
+    }),
     setChannelVerified: vi.fn().mockResolvedValue({ ok: true }),
     wechatRequestQr: vi.fn().mockResolvedValue({ ok: false }),
     wechatPollQr: vi.fn().mockResolvedValue({ ok: false }),
@@ -289,12 +297,25 @@ function createMockDesktopApi(): ChatDevDesktopApi {
     copyOaSecret: vi.fn().mockResolvedValue(true),
     upsertConnection: vi.fn().mockResolvedValue({ ok: true, config, backups: [], runtimeState }),
     rebindConnection: vi.fn().mockResolvedValue({ ok: true, config, backups: [], runtimeState }),
+    unbindConnection: vi.fn().mockResolvedValue({ ok: true, config, backups: [], runtimeState }),
     toggleConnectionEnabled: vi.fn().mockResolvedValue({ ok: true, config, backups: [], runtimeState }),
     deleteConnection: vi.fn().mockResolvedValue({ ok: true, config, backups: [], runtimeState }),
     upsertGroup: vi.fn().mockResolvedValue({ ok: true, config, backups: [], runtimeState }),
     deleteGroup: vi.fn().mockResolvedValue({ ok: true, config, backups: [], runtimeState }),
     upsertProject: vi.fn().mockResolvedValue({ ok: true, config, backups: [], runtimeState }),
     deleteProject: vi.fn().mockResolvedValue({ ok: true, config, backups: [], runtimeState }),
+    listPatrolSchedules: vi.fn().mockResolvedValue({
+      ok: true,
+      live: true,
+      extensionLoaded: true,
+      coreRunning: true,
+      defaults: { intervalMin: 10, workStart: '09:30', workEnd: '18:30', weekdaysOnly: true },
+      schedules: [],
+    }),
+    upsertPatrolSchedule: vi.fn().mockResolvedValue({ ok: true, live: true, schedules: [] }),
+    togglePatrolSchedule: vi.fn().mockResolvedValue({ ok: true, live: true, schedules: [] }),
+    runPatrolNow: vi.fn().mockResolvedValue({ ok: true, live: true, schedules: [] }),
+    deletePatrolSchedule: vi.fn().mockResolvedValue({ ok: true, live: true, schedules: [] }),
     pickDirectory: vi.fn().mockResolvedValue({ canceled: true, path: '' }),
     openKnownPath: vi.fn().mockResolvedValue({ ok: true }),
     setOverlayDimmed: vi.fn().mockResolvedValue({ ok: true }),
@@ -394,5 +415,231 @@ describe('App 全路由冒烟测试', () => {
       window.removeEventListener('error', onWinErr);
       errorSpy.mockRestore();
     }
+  });
+
+  it('新建连接第 3 步不展示未启用前的测试连接按钮，自动填入平台机器人名称且支持在本地助手页断开连接', async () => {
+    const api = window.chatDevDesktop;
+    vi.mocked(api.discoverTools).mockResolvedValue({
+      discoveredAt: Date.now(),
+      networkInterfaces: [{ name: 'eth0', address: '127.0.0.1', isLan: true, isVirtual: false, priority: 1, label: '本地' }],
+      publicTunnels: [],
+      tools: {
+        mira: {
+          id: 'mira',
+          name: 'Mira',
+          installed: true,
+          running: true,
+          cliPath: '',
+          statusText: '运行中',
+          bots: [
+            { id: 'dev-agent', name: '开发主助手', boundTo: [{ id: 'dev-bot', name: '开发助手', enabled: true }] },
+            { id: 'qa-agent', name: '测试空闲助手', boundTo: [] },
+          ],
+        },
+        openbot: { id: 'openbot', name: 'OpenBot', installed: false, running: false, cliPath: '', statusText: '未安装', bots: [] },
+      },
+    });
+    vi.mocked(api.fetchChannelBotProfile).mockResolvedValue({
+      ok: true,
+      channelId: 'weaver-oa',
+      name: 'OA自动识别机器人',
+      botId: '179999999',
+      source: 'learned',
+      note: '已自动获取',
+    });
+
+    render(<App />);
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /本地助手/ })).toBeTruthy();
+    });
+
+    // 1. 本地助手页已绑定助手卡片直接展示「断开连接」按钮
+    fireEvent.click(screen.getByRole('button', { name: /本地助手/ }));
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /断开连接/ })).toBeTruthy();
+    });
+
+    // 2. 前往连接管理新建连接，走到第 3 步
+    fireEvent.click(screen.getByRole('button', { name: /连接管理/ }));
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /新建连接/ })).toBeTruthy();
+    });
+    fireEvent.click(screen.getByRole('button', { name: /新建连接/ }));
+    await waitFor(() => {
+      expect(screen.getByRole('dialog')).toBeTruthy();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /下一步/ }));
+    await waitFor(() => {
+      expect(screen.getByText('测试空闲助手')).toBeTruthy();
+    });
+    // 已被占用的助手旁有快捷释放按钮
+    expect(screen.getByRole('button', { name: /断开「开发机器人」并释放此助手/ })).toBeTruthy();
+
+    fireEvent.click(screen.getByText('测试空闲助手'));
+    fireEvent.click(screen.getByRole('button', { name: /下一步/ }));
+
+    // 3. 第 3 步应自动获取平台机器人名称且向导弹窗内无「测试连接」按钮
+    const wizardDialog = screen.getByRole('dialog');
+    await waitFor(() => {
+      const input = within(wizardDialog).getByDisplayValue('OA自动识别机器人') as HTMLInputElement;
+      expect(input.value).toBe('OA自动识别机器人');
+    });
+    expect(within(wizardDialog).queryByRole('button', { name: /测试连接/ })).toBeNull();
+    expect(within(wizardDialog).getByRole('button', { name: /启用连接/ })).toBeTruthy();
+  });
+
+  it('仅启用缺陷巡检扩展时左侧导航动态显示「缺陷巡检」页面，并支持任务管理操作', async () => {
+    // 1. 默认未开启 autofix-patrol 时，导航不应显示「缺陷巡检」
+    render(<App />);
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /总览/ })).toBeTruthy();
+    });
+    expect(screen.queryByRole('button', { name: /缺陷巡检/ })).toBeNull();
+    cleanup();
+
+    // 2. 开启 autofix-patrol 后，导航出现「缺陷巡检」并展示已有巡检任务与操作按钮
+    const api = createMockDesktopApi();
+    const boot = await api.getBootstrap();
+    boot.config.system.extensions = ['autofix-patrol'];
+    boot.runtimeState.status = 'running';
+    vi.mocked(api.getBootstrap).mockResolvedValue(boot);
+    vi.mocked(api.listPatrolSchedules).mockResolvedValue({
+      ok: true,
+      live: true,
+      extensionLoaded: true,
+      coreRunning: true,
+      defaults: { intervalMin: 10, workStart: '09:30', workEnd: '18:30', weekdaysOnly: true },
+      schedules: [
+        {
+          key: 'weaver-oa|g1|dev-bot',
+          channel: 'weaver-oa',
+          chatId: 'g1',
+          chatType: 'group',
+          agentId: 'dev-bot',
+          enabled: true,
+          running: false,
+          intervalMin: 10,
+          allDay: false,
+          effectiveWorkStart: '09:30',
+          effectiveWorkEnd: '18:30',
+          effectiveWeekdaysOnly: true,
+          windowDesc: '工作日 09:30–18:30',
+          extraArgs: '',
+          createdBy: 'tester',
+          updatedAt: Date.now(),
+          lastRunAt: Date.now() - 60000,
+          lastFinishedAt: Date.now() - 40000,
+          lastStatus: 'silent',
+          lastSummary: '无新缺陷',
+          nextRunAt: Date.now() + 600000,
+        },
+      ],
+    });
+    window.chatDevDesktop = api;
+
+    render(<App />);
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /缺陷巡检/ })).toBeTruthy();
+    });
+    fireEvent.click(screen.getByRole('button', { name: /缺陷巡检/ }));
+    await waitFor(() => {
+      expect(screen.getByText('测试群')).toBeTruthy();
+      expect(screen.getByRole('button', { name: /执行一次/ })).toBeTruthy();
+      expect(screen.getByRole('button', { name: /修改时间/ })).toBeTruthy();
+    });
+
+    // 打开修改时间弹窗
+    fireEvent.click(screen.getByRole('button', { name: /修改时间/ }));
+    await waitFor(() => {
+      expect(screen.getByRole('dialog')).toBeTruthy();
+      expect(screen.getByText('修改巡检时间与配置')).toBeTruthy();
+    });
+  });
+
+  it('安全换绑弹窗仅展示当前已选本地工具（配置 Mira 时不出现 OpenBot）并显示助手中文名称', async () => {
+    const api = createMockDesktopApi();
+    vi.mocked(api.discoverTools).mockResolvedValue({
+      discoveredAt: Date.now(),
+      networkInterfaces: [{ name: 'eth0', address: '127.0.0.1', isLan: true, isVirtual: false, priority: 1, label: '本地' }],
+      publicTunnels: [],
+      tools: {
+        mira: {
+          id: 'mira',
+          name: 'Mira',
+          installed: true,
+          running: true,
+          cliPath: '',
+          statusText: '运行中',
+          bots: [
+            { id: 'dev-agent', name: '开发助手-先锋', description: '研发岗位描述', boundTo: [] },
+            { id: 'developer', name: '开发助手-启明', description: '全栈研发助手', boundTo: [] },
+          ],
+        },
+        openbot: { id: 'openbot', name: 'OpenBot', installed: false, running: false, cliPath: '', statusText: '未安装', bots: [] },
+      },
+    });
+    window.chatDevDesktop = api;
+
+    render(<App />);
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /连接管理/ })).toBeTruthy();
+    });
+    fireEvent.click(screen.getByRole('button', { name: /连接管理/ }));
+    await waitFor(() => {
+      expect(within(screen.getByRole('table')).getByRole('button', { name: '更多操作' })).toBeTruthy();
+    });
+    fireEvent.click(within(screen.getByRole('table')).getByRole('button', { name: '更多操作' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: /安全换绑助手/ }));
+
+    await waitFor(() => {
+      const dialog = screen.getByRole('dialog');
+      expect(within(dialog).getByText('Mira')).toBeTruthy();
+      expect(within(dialog).queryByText('OpenBot')).toBeNull();
+      expect(within(dialog).getByText('开发助手-启明')).toBeTruthy();
+    });
+  });
+
+  it('检测到新版本时在右上角显示更新按钮，点击打开版本更新弹窗', async () => {
+    const api = createMockDesktopApi();
+    api.getUpdateState = vi.fn().mockResolvedValue({
+      status: 'available',
+      currentVersion: '1.0.0',
+      latestVersion: '1.1.0',
+      releaseName: 'v1.1.0',
+      releaseNotes: '### 新增\n- 支持应用内自动检查与下载更新',
+      publishedAt: '2026-12-21T08:00:00Z',
+      releaseUrl: 'https://github.com/anyaoqi/ChatDevAgent/releases/tag/v1.1.0',
+      changelogUrl: 'https://github.com/anyaoqi/ChatDevAgent/blob/main/CHANGELOG.md',
+      assetName: 'ChatBotLink-Setup-1.1.0-x64.exe',
+      assetUrl: 'https://github.com/anyaoqi/ChatDevAgent/releases/download/v1.1.0/ChatBotLink-Setup-1.1.0-x64.exe',
+      assetSize: 65000000,
+      checksumsUrl: '',
+      downloadedPath: '',
+      checksumVerified: false,
+      progress: { percent: 0, transferred: 0, total: 65000000 },
+      ignoredVersion: '',
+      checkedAt: '2026-12-21T08:05:00Z',
+      error: '',
+      isPackaged: true,
+      repo: 'anyaoqi/ChatDevAgent',
+    });
+    api.onUpdateState = vi.fn().mockReturnValue(() => {});
+    api.downloadUpdate = vi.fn().mockResolvedValue({ ok: true });
+    window.chatDevDesktop = api;
+
+    render(<App />);
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /发现新版本 v1\.1\.0/ })).toBeTruthy();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /发现新版本 v1\.1\.0/ }));
+    await waitFor(() => {
+      const dialog = screen.getByRole('dialog');
+      expect(within(dialog).getByText('发现新版本')).toBeTruthy();
+      expect(within(dialog).getByText('v1.1.0')).toBeTruthy();
+      expect(within(dialog).getByText(/支持应用内自动检查与下载更新/)).toBeTruthy();
+      expect(within(dialog).getByRole('button', { name: /立即下载更新/ })).toBeTruthy();
+    });
   });
 });

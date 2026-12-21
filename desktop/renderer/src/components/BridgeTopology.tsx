@@ -157,7 +157,6 @@ export function BridgeTopology({
       name: string;
       tool: string;
       botId: string;
-      toolTag: string;
       bindings: ConnectionView[];
     }>();
 
@@ -172,15 +171,11 @@ export function BridgeTopology({
         continue;
       }
       const display = resolveLocalBotDisplay(discovered, tool, botId, conn.localTarget.botMode);
-      const modeTag = tool === 'mira'
-        ? (conn.localTarget.botMode === 'session' ? '独立会话' : '聊天窗口')
-        : '';
       byKey.set(key, {
         key,
         name: display.name,
         tool,
         botId,
-        toolTag: [toolNames[tool] || tool, modeTag].filter(Boolean).join(' · '),
         bindings: [conn],
       });
     }
@@ -758,21 +753,22 @@ export function BridgeTopology({
                     const groupCount = groupKeys.size;
                     const robotNames = item.bindings.map((b) => getPlatformRobotName(b));
 
+                    const toolLabel = toolNames[item.tool] || item.tool || '本地工具';
                     const dotTone = isBusy ? 'signal' : (hasEnabled ? 'ok' : 'idle');
-                    const rightLabel = isBusy
-                      ? '处理中'
-                      : latestTs > 0
-                        ? `最近 ${formatTime(latestTs)} · ${groupCount} 群`
-                        : hasEnabled
-                          ? `已绑定 · ${groupCount} 群`
-                          : '已停用';
-                    const showSub = isActive || isBusy;
+                    const stateClass = isBusy ? 'signal' : (hasEnabled ? 'ok' : '');
+                    const stateLabel = isBusy ? '处理中' : (hasEnabled ? '就绪' : '已停用');
+                    const cardTitle = busyJob
+                      ? `正在处理：${busyJob.summary}`
+                      : latestStat?.lastSummary
+                        ? `最近动态：${latestStat.lastSummary}`
+                        : `绑定机器人：${robotNames.join('、')} · 关联 ${groupCount} 个群`;
 
                     return (
                       <button
                         key={item.key}
                         ref={setRightRef(item.key)}
                         type="button"
+                        title={cardTitle}
                         className={`topo-assistant-card${isActive ? ' active' : ''}${isDimmed ? ' dimmed' : ''}`}
                         onMouseEnter={() => setHoveredAssistantKey(item.key)}
                         onMouseLeave={() => setHoveredAssistantKey((prev) => (prev === item.key ? null : prev))}
@@ -780,28 +776,15 @@ export function BridgeTopology({
                         onBlur={() => setHoveredAssistantKey((prev) => (prev === item.key ? null : prev))}
                         onClick={() => onNavigate('agents')}
                       >
-                        <div className="topo-assistant-head">
-                          <span className="topo-assistant-id">
-                            <span className={`topo-dot ${dotTone}${isActive ? ' filled' : ''}`} />
-                            <Cpu size={13} className="topo-node-icon" />
-                            <span className="topo-assistant-name">{item.name}</span>
-                            {item.toolTag && <span className="topo-tool-tag">{item.toolTag}</span>}
-                          </span>
-                          <span className={`topo-state-lbl ${isBusy ? 'signal' : (hasEnabled ? 'ok' : '')}`}>
-                            {rightLabel}
-                          </span>
+                        <div className="topo-robot-top">
+                          <span className={`topo-dot ${dotTone}${isActive ? ' filled' : ''}`} />
+                          <Cpu size={13} className="topo-node-icon" />
+                          <span className="topo-assistant-name">{item.name}</span>
                         </div>
-                        {showSub && (
-                          <div className="topo-assistant-sub">
-                            {busyJob ? (
-                              <span className="topo-sub-signal">正在处理：{busyJob.summary}</span>
-                            ) : latestStat?.lastSummary ? (
-                              <span>最近动态：{latestStat.lastSummary}</span>
-                            ) : (
-                              <span>绑定机器人：{robotNames.join('、')} · 关联 {groupCount} 个群</span>
-                            )}
-                          </div>
-                        )}
+                        <div className="topo-robot-meta">
+                          <span>{toolLabel}</span>
+                          <span className={`topo-state-lbl ${stateClass}`}>{stateLabel}</span>
+                        </div>
                       </button>
                     );
                   })

@@ -306,7 +306,7 @@ class CoreSupervisor extends EventEmitter {
         code: 'PORT_IN_USE',
         port: cfg.system.port,
         message: owner.isChatDevAgent
-          ? `端口 ${cfg.system.port} 正被已有 ChatDevAgent 服务（PID ${owner.pid || '未知'}）占用。桌面端不会强杀该进程，请先按原方式停止旧服务，或在设置中修改监听端口。`
+          ? `端口 ${cfg.system.port} 正被已有 ChatBotLink（或旧版 ChatDevAgent）服务（PID ${owner.pid || '未知'}）占用。桌面端不会强杀该进程，请先按原方式停止旧服务，或在设置中修改监听端口。`
           : `端口 ${cfg.system.port} 已被其他进程（${owner.processName || '未知进程'}，PID ${owner.pid || '未知'}）占用，请修改监听端口或释放端口后重试。`,
       };
       this._emitState();
@@ -643,6 +643,17 @@ class CoreSupervisor extends EventEmitter {
     }
     const res = await this.sendCommand('sendTestMessage', { channel, chatId, agentId, text, confirmed }, 12000);
     await this.refreshSnapshot();
+    return res;
+  }
+
+  async invokeExtensionControl(extensionId, action, params = {}, timeoutMs = 8000) {
+    if (!this.child || !this.child.connected || this.status !== 'running') {
+      return { ok: false, code: 'CORE_NOT_RUNNING', error: '受管核心未运行' };
+    }
+    const res = await this.sendCommand('extensionControl', { extensionId, action, params }, timeoutMs);
+    if (action !== 'list') {
+      await this.refreshSnapshot().catch(() => {});
+    }
     return res;
   }
 

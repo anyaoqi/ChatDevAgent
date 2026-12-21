@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const {
   parseInner,
   resolveChatType,
+  isIncompleteCallbackPayload,
   getNonMessageEventReason,
 } = require('./parser');
 const { createEngine } = require('../../core/src/engine');
@@ -148,4 +149,32 @@ test('engine.handleInbound: 私聊空内容被拦截，群聊纯@仍被放行', 
     mentioned: true,
   });
   assert.deepEqual(validPrivate, { accepted: true });
+});
+
+test('isIncompleteCallbackPayload: 精准识别仅含机器人元信息缺少事件与消息字段的 OA 残缺回调包', () => {
+  const incompleteBody = {
+    dbgRequestId: 'req-123',
+    robotCid: 10002,
+    robotName: '测试机器人2',
+    robotToken: 'tok_abc',
+    robotUid: 1797836191700024462,
+  };
+  assert.equal(isIncompleteCallbackPayload(incompleteBody, parseInner(incompleteBody)), true);
+
+  const validGroupMsg = {
+    ...incompleteBody,
+    '事件类型': 104,
+    '触发群组': '1796363260900000259',
+    '触发内容': '@测试机器人2 你好',
+    '消息内容': JSON.stringify({ type: '1', dt: [{ txt: { v: '你好' } }] }),
+  };
+  assert.equal(isIncompleteCallbackPayload(validGroupMsg, parseInner(validGroupMsg)), false);
+
+  const memberJoinEvent = {
+    ...incompleteBody,
+    '事件类型': 13,
+    '触发群组': '1796363260900000259',
+    '群用户变动类型': 1,
+  };
+  assert.equal(isIncompleteCallbackPayload(memberJoinEvent, parseInner(memberJoinEvent)), false);
 });

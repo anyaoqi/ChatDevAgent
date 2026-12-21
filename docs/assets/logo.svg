@@ -1,46 +1,50 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
-  <defs>
-    <!-- 与定稿图一致的精致负空间切角 -->
-    <mask id="bubble-cutout">
-      <rect width="512" height="512" fill="#FFFFFF"/>
-      <circle cx="388" cy="146" r="36" fill="#000000"/>
-    </mask>
-  </defs>
-
+  <!-- ChatBotLink（鹊桥）官方 Logo · A3 鹊翼护目镜 Bot -->
   <!-- 1. 深炭黑圆角方底板 -->
   <rect x="0" y="0" width="512" height="512" rx="116" fill="#121316"/>
 
-  <!-- 2. 纯白几何聊天气泡（Chat） -->
-  <g mask="url(#bubble-cutout)">
-    <path d="M 152 126
-             H 360
-             A 56 56 0 0 1 416 182
-             V 294
-             A 56 56 0 0 1 360 350
-             H 214
-             L 154 398
-             C 144 406 130 399 132 386
-             L 140 349
-             A 56 56 0 0 1 96 294
-             V 182
-             A 56 56 0 0 1 152 126
+  <!-- 整体视觉垂直居中微调 -->
+  <g transform="translate(0, -6)">
+    <!-- 2. 信号橙收尖鹊翼拱桥（鹊桥：连接聊天平台与本地助手） -->
+    <path d="M 106 206
+             C 146 92, 366 92, 406 206
+             C 409 214, 398 221, 392 214
+             C 346 150, 166 150, 120 214
+             C 114 221, 103 214, 106 206
+             Z"
+          fill="#FF5500"/>
+
+    <!-- 拱桥下方居中白色中继锚点 -->
+    <circle cx="256" cy="196" r="13" fill="#F8F9FA"/>
+
+    <!-- 3. 左 Bot：聊天平台机器人（圆润聊天气泡轮廓） -->
+    <path d="M 114 230
+             H 182
+             A 42 42 0 0 1 224 272
+             V 320
+             A 42 42 0 0 1 182 362
+             H 132
+             L 94 394
+             C 86 400 75 394 78 384
+             L 86 353
+             A 42 42 0 0 1 72 320
+             V 272
+             A 42 42 0 0 1 114 230
              Z"
           fill="#F8F9FA"/>
+
+    <!-- 左 Bot 内嵌护目镜与白色双眼 -->
+    <rect x="98" y="272" width="100" height="48" rx="24" fill="#121316"/>
+    <rect x="122" y="284" width="16" height="24" rx="8" fill="#F8F9FA"/>
+    <rect x="158" y="284" width="16" height="24" rx="8" fill="#F8F9FA"/>
+
+    <!-- 4. 右 Bot：本地助手机器人（圆角方块主机与底座） -->
+    <rect x="288" y="230" width="152" height="132" rx="30" fill="#F8F9FA"/>
+    <rect x="322" y="378" width="84" height="18" rx="9" fill="#F8F9FA"/>
+
+    <!-- 右 Bot 内嵌护目镜与信号橙双眼（呼应鹊桥与本地运行态） -->
+    <rect x="314" y="272" width="100" height="48" rx="24" fill="#121316"/>
+    <rect x="338" y="284" width="16" height="24" rx="8" fill="#FF5500"/>
+    <rect x="374" y="284" width="16" height="24" rx="8" fill="#FF5500"/>
   </g>
-
-  <!-- 3. 终端提示符 >_（Dev） -->
-  <path d="M 164 196 L 218 240 L 164 284"
-        fill="none"
-        stroke="#121316"
-        stroke-width="28"
-        stroke-linecap="round"
-        stroke-linejoin="round"/>
-  <path d="M 250 284 L 324 284"
-        fill="none"
-        stroke="#FF5500"
-        stroke-width="28"
-        stroke-linecap="round"/>
-
-  <!-- 4. 右上角精致信号橙小圆点（Agent） -->
-  <circle cx="388" cy="146" r="20" fill="#FF5500"/>
 </svg>

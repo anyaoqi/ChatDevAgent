@@ -9,11 +9,14 @@ const { CoreSupervisor } = require('./core-supervisor');
 const {
   listNetworkInterfaces,
   parseTailscaleFunnelStatus,
+  parseCliJsonPayload,
+  parseMiraAssistantName,
   discoverAllTools,
   inspectGitRepo,
   testAdevConnectivity,
 } = require('./tool-discovery');
 const { ICON_NAMES, encodeRgbaToPng, renderIconBitmap } = require('./tray-icons');
+const { resolveVersionedIconPath } = require('./window');
 
 function makeTmpDir(prefix = 'chatdev-m2-tools-') {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -189,4 +192,53 @@ test('tray-icons & build/icon.ico: 托盘矢量图标支持亮暗主题高清 PN
       assert.ok(png32.subarray(0, 8).equals(pngMagic));
     }
   }
+});
+
+test('resolveVersionedIconPath: 按内容哈希生成开发态图标副本并在更新时清理旧副本', () => {
+  const tmpDir = makeTmpDir('chatdev-ico-cache-');
+  try {
+    const srcIco = path.join(tmpDir, 'source.ico');
+    const cacheDir = path.join(tmpDir, 'user-data');
+    fs.writeFileSync(srcIco, Buffer.from('icon-v1'));
+    const first = resolveVersionedIconPath(srcIco, cacheDir);
+    assert.match(path.basename(first), /^brand-icon-[a-f0-9]{8}\.ico$/);
+    assert.equal(path.dirname(first), cacheDir);
+    assert.deepEqual(fs.readFileSync(first), Buffer.from('icon-v1'));
+
+    fs.writeFileSync(srcIco, Buffer.from('icon-v2'));
+    const second = resolveVersionedIconPath(srcIco, cacheDir);
+    assert.match(path.basename(second), /^brand-icon-[a-f0-9]{8}\.ico$/);
+    assert.notEqual(first, second);
+    assert.deepEqual(fs.readFileSync(second), Buffer.from('icon-v2'));
+    assert.equal(fs.existsSync(first), false, '更新后应清理旧哈希副本');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('parseCliJsonPayload & parseMiraAssistantName: 跳过 [mirasim] 前置告警行并准确解析助手中文名', () => {
+  const roomsOut = [
+    '[mirasim] the Mira app holds this install\'s master key; stored credentials stay as they are.',
+    '[',
+    '  { "id": "dm-ai-dev-agent+usr_1", "kind": "dm", "title": "测试用户 ↔ 开发助手-先锋 (DM)", "members": ["usr_1", "ai-dev-agent"] }',
+    ']',
+  ].join('\n');
+  const rooms = parseCliJsonPayload(roomsOut);
+  assert.ok(Array.isArray(rooms));
+  assert.equal(rooms.length, 1);
+  assert.equal(parseMiraAssistantName(rooms[0], 'dev-agent'), '开发助手-先锋');
+
+  const humanLastRoom = {
+    title: '测试用户 ↔ 产品助手-北辰 (DM)',
+    last: { by: 'usr_1', name: '测试用户' },
+  };
+  assert.equal(parseMiraAssistantName(humanLastRoom, 'product-beichen'), '产品助手-北辰');
+
+  const assistantsOut = [
+    '[mirasim] the Mira app holds this install\'s master key.',
+    '{ "assistants": [{ "id": "dev-agent", "name": "开发助手-先锋", "job": "研发助手岗位描述" }] }',
+  ].join('\n');
+  const parsedList = parseCliJsonPayload(assistantsOut);
+  assert.equal(parsedList.assistants[0].name, '开发助手-先锋');
+  assert.equal(parsedList.assistants[0].job, '研发助手岗位描述');
 });

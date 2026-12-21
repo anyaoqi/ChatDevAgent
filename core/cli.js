@@ -813,7 +813,7 @@ async function main() {
       await cmdWt('gc', cliArgs.slice(1));
       break;
     default:
-      console.log('ChatDevAgent 核心管理 CLI');
+      console.log('ChatBotLink（鹊桥）核心管理 CLI');
       console.log('用法（支持全局参数 --home <数据目录> 或环境变量 CHATDEV_HOME）:');
       console.log('  node core/cli.js list              查看全部三层插件状态');
       console.log('  node core/cli.js status            查看运行中核心服务状态');

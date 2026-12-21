@@ -200,6 +200,14 @@ function validateEnvUpdates(updates = {}) {
       errors.push('PATROL_DEFAULT_INTERVAL_MIN 必须为 3~180 之间的整数');
     }
   }
+  for (const timeKey of ['PATROL_WORK_START', 'PATROL_WORK_END']) {
+    if (Object.prototype.hasOwnProperty.call(updates, timeKey) && updates[timeKey] !== null) {
+      const s = String(updates[timeKey]).trim();
+      if (s && !/^([01]?\d|2[0-3]):[0-5]\d$/.test(s)) {
+        errors.push(`${timeKey} 必须为 HH:MM 格式（如 09:30）`);
+      }
+    }
+  }
   if (Object.prototype.hasOwnProperty.call(updates, 'PUBLIC_BASE_URL') && updates.PUBLIC_BASE_URL !== null) {
     const raw = normalizePublicBaseUrl(updates.PUBLIC_BASE_URL);
     if (raw) {
@@ -871,6 +879,7 @@ function upsertAgentConnection(homeDir, input = {}, { expectedMtimeMs, reason = 
     ...(draft ? { draft: true } : {}),
     ...(input.sourceType ? { sourceType: String(input.sourceType).trim() } : {}),
     ...(input.role !== undefined ? { role: String(input.role || '').trim() } : {}),
+    ...(input.customName !== undefined ? (input.customName ? { customName: true } : {}) : {}),
     channels: {
       ...existingChannels,
       [platform]: nextChannelCfg,
@@ -886,6 +895,7 @@ function upsertAgentConnection(homeDir, input = {}, { expectedMtimeMs, reason = 
       ...(input.requirePublicTag !== undefined ? { requirePublicTag: Boolean(input.requirePublicTag) } : {}),
     },
   };
+  if (input.customName === false) delete nextAgent.customName;
   for (const k of ['agentBackend', 'miraMode', 'miraAssistant', 'miraChatRoom', 'miraChatAs', 'openbotAgent', 'orcaBot', 'orcaAgentId', 'agentBot']) {
     delete nextAgent[k];
   }
@@ -1219,6 +1229,54 @@ function rebindAgentConnection(homeDir, id, { localTool, localBot, miraMode, mir
   };
 }
 
+/**
+ * 断开平台机器人与本地助手的关联：
+ * 清空本地助手绑定字段并置为待重新关联的草稿（enabled=false, draft=true），
+ * 完整保留平台机器人回调路径、密钥、安全策略与其他未知字段，立即释放本地助手供其他连接绑定。
+ */
+function unbindAgentConnection(homeDir, id, { expectedMtimeMs, reason = '' } = {}) {
+  const cleanId = String(id || '').trim();
+  if (!cleanId) {
+    return { ok: false, code: 'VALIDATION_ERROR', error: '缺少要断开的连接 ID' };
+  }
+  ensureHomeLayout(homeDir);
+  const filePath = resolveActiveConfigPaths(homeDir).active.agentsFile;
+  const conflict = checkMtimeConflict(filePath, expectedMtimeMs);
+  if (conflict) return { ok: false, ...conflict, error: conflict.message };
+
+  const loaded = readJsonObjectOrEmpty(filePath, { agents: {} });
+  if (!loaded.ok) return { ok: false, code: 'INVALID_JSON', error: loaded.error };
+  if (!loaded.data.agents || !loaded.data.agents[cleanId]) {
+    return { ok: false, code: 'NOT_FOUND', error: `未找到连接：${cleanId}` };
+  }
+
+  const root = { ...loaded.data, agents: { ...loaded.data.agents } };
+  const existing = { ...root.agents[cleanId] };
+  const nextOverrides = existing.overrides && typeof existing.overrides === 'object' ? { ...existing.overrides } : {};
+
+  for (const k of ['miraAssistant', 'miraChatRoom', 'miraChatAs', 'openbotAgent', 'orcaBot', 'orcaAgentId', 'agentBot']) {
+    delete nextOverrides[k];
+    delete existing[k];
+  }
+
+  root.agents[cleanId] = {
+    ...existing,
+    enabled: false,
+    draft: true,
+    overrides: nextOverrides,
+  };
+
+  const backup = createBackupSnapshot(homeDir, [filePath], reason || `connection-unbind:${cleanId}`);
+  atomicWriteFile(filePath, JSON.stringify(root, null, 2) + '\n');
+  const st = fs.statSync(filePath);
+  return {
+    ok: true,
+    id: cleanId,
+    mtimeMs: st.mtimeMs,
+    backupId: backup ? backup.id : null,
+  };
+}
+
 function deleteGroupConfig(homeDir, key, { expectedMtimeMs } = {}) {
   const cleanKey = String(key || '').trim();
   ensureHomeLayout(homeDir);
@@ -1346,12 +1404,27 @@ function syncLearnedChannelIdentity(
   }
 
   const curTopName = String(existing.name || '').trim();
-  const localBot = String(existing.localBot || '').trim();
-  const isDefaultTopName = !curTopName
+  const overrides = existing.overrides && typeof existing.overrides === 'object' ? existing.overrides : {};
+  const knownLocalBots = [
+    existing.localBot,
+    overrides.miraAssistant,
+    overrides.miraChatRoom,
+    overrides.openbotAgent,
+    overrides.orcaBot,
+    overrides.orcaAgentId,
+    overrides.agentBot,
+    existing.miraAssistant,
+    existing.openbotAgent,
+    existing.orcaBot,
+    existing.agentBot,
+  ].map((s) => String(s || '').trim()).filter(Boolean);
+  const isDefaultTopName = existing.customName !== true && (
+    !curTopName
     || curTopName === cleanId
-    || (localBot && curTopName === localBot)
+    || knownLocalBots.includes(curTopName)
     || (prevChannelName && curTopName === prevChannelName)
-    || /^新建连接/.test(curTopName);
+    || /^新建连接/.test(curTopName)
+  );
 
   if (cleanName && isDefaultTopName && curTopName !== cleanName) {
     nextAgent.name = cleanName;
@@ -1428,6 +1501,7 @@ module.exports = {
   upsertAgentConnection,
   syncLearnedChannelIdentity,
   rebindAgentConnection,
+  unbindAgentConnection,
   clearAgentSessionsOnDisk,
   setAgentConnectionEnabled,
   deleteAgentConnection,

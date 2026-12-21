@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// ChatDevAgent 核心微内核入口
+// ChatBotLink（鹊桥）核心微内核入口
 // 三层架构：聊天工具插件 (channels/) <-> 核心微内核 (core/) <-> 本地 AI 与 Agent 生态 (ai/)
 //
 // 启动方式：
@@ -340,6 +340,17 @@ async function main() {
             return { ok: false, error: e.message };
           }
         }
+        case 'extensionControl': {
+          if (!runtimeHost || typeof runtimeHost.invokeControl !== 'function') {
+            return { ok: false, code: 'NOT_READY', error: '核心运行时尚未初始化' };
+          }
+          const extId = String(payload?.extensionId || '').trim();
+          const extAction = String(payload?.action || '').trim();
+          if (!extId || !extAction) {
+            return { ok: false, code: 'INVALID_INPUT', error: '缺少 extensionId 或 action' };
+          }
+          return runtimeHost.invokeControl(extId, extAction, payload?.params || {});
+        }
         case 'shutdown': {
           const timeoutMs = payload?.timeoutMs ?? 8000;
           const reason = payload?.reason || 'ipc_shutdown';
@@ -453,6 +464,7 @@ async function main() {
       channelRegistry,
       trackerRegistry,
       backendRunner,
+      emitState: (ev) => runtimeState.recordEvent(ev),
       onMessage: (msg) => engine.handleInbound(msg),
     };
 

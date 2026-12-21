@@ -4,6 +4,7 @@ const path = require('node:path');
 const { execFile } = require('node:child_process');
 const { requireCore, requireAi } = require('./runtime-paths');
 const { loadEffectiveEnvMap, readConfiguration } = requireCore('src/configuration');
+const { spawnCapture } = requireCore('src/utils');
 const { resolveCoreNodeRuntime } = require('./node-runtime');
 const miraRunner = requireAi('runners/mira');
 const openbotRunner = requireAi('runners/openbot');
@@ -128,10 +129,32 @@ async function discoverPublicTunnels(configuredPort = 17173) {
   return parseTailscaleFunnelStatus(res.stdout, configuredPort);
 }
 
+function parseCliJsonPayload(raw) {
+  const text = String(raw || '').trim();
+  if (!text) return null;
+  try {
+    return JSON.parse(text);
+  } catch { /* 继续跳过 CLI 前置提示行（如 [mirasim] ...） */ }
+  const lines = text.split(/\r?\n/);
+  for (let i = 0; i < lines.length; i += 1) {
+    const trimmedLine = lines[i].trimStart();
+    if (!trimmedLine.startsWith('{') && !trimmedLine.startsWith('[')) continue;
+    const tail = lines.slice(i).join('\n').trim();
+    const closeChar = trimmedLine.startsWith('[') ? ']' : '}';
+    const end = tail.lastIndexOf(closeChar);
+    if (end < 0) continue;
+    try {
+      return JSON.parse(tail.slice(0, end + 1));
+    } catch { /* 继续尝试下一行 */ }
+  }
+  return null;
+}
+
 function parseMiraAssistantName(room, botId) {
   const title = String(room?.title || '').replace(/\s*\(DM\)\s*$/i, '').trim();
+  const lastBy = String(room?.last?.by || '').trim();
   const lastName = String(room?.last?.name || '').trim();
-  if (lastName && lastName !== 'host' && lastName !== 'system') {
+  if (lastName && lastName !== 'host' && lastName !== 'system' && (!lastBy || lastBy.startsWith('ai-'))) {
     return lastName;
   }
   if (title.includes('↔')) {
@@ -177,35 +200,36 @@ async function discoverMira(cfgEnv = {}, connections = []) {
   const botById = new Map();
 
   if (cliPath) {
-    const res = await execFileAsync(cliPath, ['chat', 'rooms', '--json'], { timeoutMs: 5000 });
-    if (res.ok && res.stdout.trim()) {
-      try {
-        const rooms = JSON.parse(res.stdout.trim());
-        if (Array.isArray(rooms)) {
-          for (const room of rooms) {
-            if (!room || room.kind !== 'dm') continue;
-            const members = Array.isArray(room.members) ? room.members : [];
-            const aiMember = members.find((m) => String(m).startsWith('ai-'));
-            if (!aiMember) continue;
-            const peerMember = members.find((m) => m !== aiMember) || '';
-            const botId = String(aiMember).replace(/^ai-/, '');
-            const priority = peerMember.startsWith('usr_') ? 2 : (peerMember === 'local-admin' ? 1 : 0);
-            const prev = botById.get(botId);
-            if (prev && prev.priority > priority) continue;
-            botById.set(botId, {
-              id: botId,
-              assistantUid: aiMember,
-              name: parseMiraAssistantName(room, botId),
-              roomId: room.id || '',
-              peerUid: peerMember,
-              lastTs: room.lastTs || null,
-              priority,
-              boundTo: boundMap.get(`mira:${botId}`) || [],
-            });
-          }
+    const res = await spawnCapture(cliPath, ['chat', 'rooms', '--json'], {
+      timeoutMs: 5000,
+      label: 'mirasim-chat-rooms',
+      stopOnStdout: (out) => Array.isArray(parseCliJsonPayload(out)),
+      stopGraceMs: 250,
+    });
+    if (res.stdout && res.stdout.trim()) {
+      const rooms = parseCliJsonPayload(res.stdout);
+      if (Array.isArray(rooms)) {
+        for (const room of rooms) {
+          if (!room || room.kind !== 'dm') continue;
+          const members = Array.isArray(room.members) ? room.members : [];
+          const aiMember = members.find((m) => String(m).startsWith('ai-'));
+          if (!aiMember) continue;
+          const peerMember = members.find((m) => m !== aiMember) || '';
+          const botId = String(aiMember).replace(/^ai-/, '');
+          const priority = peerMember.startsWith('usr_') ? 2 : (peerMember === 'local-admin' ? 1 : 0);
+          const prev = botById.get(botId);
+          if (prev && prev.priority > priority) continue;
+          botById.set(botId, {
+            id: botId,
+            assistantUid: aiMember,
+            name: parseMiraAssistantName(room, botId),
+            roomId: room.id || '',
+            peerUid: peerMember,
+            lastTs: room.lastTs || null,
+            priority,
+            boundTo: boundMap.get(`mira:${botId}`) || [],
+          });
         }
-      } catch {
-        // 回退到目录扫描
       }
     }
   }
@@ -240,18 +264,36 @@ async function discoverMira(cfgEnv = {}, connections = []) {
   }
 
   if (cliPath) {
-    const list = await execFileAsync(cliPath, ['chat', 'assistants', 'list', '--json'], { timeoutMs: 5000 });
-    if (list.ok) {
-      try {
-        for (const item of JSON.parse(list.stdout).assistants || []) {
-          if (!item?.id) continue;
-          const id = String(item.id);
-          const bot = botById.get(id) || { id, name: item.name || id, assistantUid: item.uid,
-            boundTo: boundMap.get(`mira:${id}`) || [] };
-          if (typeof item.job === 'string') bot.description = item.job.trim();
-          botById.set(id, bot);
+    const list = await spawnCapture(cliPath, ['chat', 'assistants', 'list', '--json'], {
+      timeoutMs: 5000,
+      label: 'mirasim-chat-assistants',
+      stopOnStdout: (out) => {
+        const p = parseCliJsonPayload(out);
+        return Array.isArray(p) || Array.isArray(p?.assistants);
+      },
+      stopGraceMs: 250,
+    });
+    if (list.stdout && list.stdout.trim()) {
+      const parsed = parseCliJsonPayload(list.stdout);
+      const assistants = Array.isArray(parsed)
+        ? parsed
+        : (Array.isArray(parsed?.assistants) ? parsed.assistants : []);
+      for (const item of assistants) {
+        if (!item?.id) continue;
+        const id = String(item.id);
+        const bot = botById.get(id) || {
+          id,
+          name: item.name || id,
+          assistantUid: item.uid || `ai-${id}`,
+          boundTo: boundMap.get(`mira:${id}`) || [],
+        };
+        if (typeof item.name === 'string' && item.name.trim()) {
+          bot.name = item.name.trim();
         }
-      } catch { /* Older clients only support rooms. */ }
+        if (item.uid && !bot.assistantUid) bot.assistantUid = String(item.uid);
+        if (typeof item.job === 'string') bot.description = item.job.trim();
+        botById.set(id, bot);
+      }
     }
   }
   const bots = [...botById.values()]
@@ -295,13 +337,7 @@ async function discoverOpenBot(cfgEnv = {}, connections = []) {
   const env = { ...process.env, ...(nodeRt.envOverlay || {}) };
   const res = await execFileAsync(nodeRt.execPath, [cliPath, 'list', '--json'], { timeoutMs: 5000, env });
 
-  let parsed = null;
-  try {
-    const raw = (res.stdout || res.stderr || '').trim();
-    if (raw) parsed = JSON.parse(raw);
-  } catch {
-    parsed = null;
-  }
+  const parsed = parseCliJsonPayload(res.stdout) || parseCliJsonPayload(res.stderr);
 
   const bots = [];
   let running = false;
@@ -654,6 +690,8 @@ async function testAdevConnectivity(homeDir) {
 module.exports = {
   listNetworkInterfaces,
   parseTailscaleFunnelStatus,
+  parseCliJsonPayload,
+  parseMiraAssistantName,
   discoverPublicTunnels,
   discoverMira,
   discoverOpenBot,

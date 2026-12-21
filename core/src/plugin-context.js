@@ -12,6 +12,7 @@ function createRuntimeHost() {
     afterReply: [],
   };
   const commands = [];
+  const controllers = new Map(); // pluginId -> handler(action, params)
 
   function addHook(name, entry) {
     if (!hooks[name]) throw new Error(`未知生命周期钩子: ${name}`);
@@ -76,6 +77,17 @@ function createRuntimeHost() {
           .map((k) => String(k || '').trim().toLowerCase())
           .filter(Boolean);
         const off = addCommand({ pluginId: id, keywords: list, handler });
+        track(off);
+        return off;
+      },
+
+      // 托管扩展控制接口（供受管 IPC 实时读写扩展运行态，dispose 时自动撤销）
+      registerControl(handler) {
+        if (typeof handler !== 'function') return () => {};
+        controllers.set(id, handler);
+        const off = () => {
+          if (controllers.get(id) === handler) controllers.delete(id);
+        };
         track(off);
         return off;
       },
@@ -195,6 +207,27 @@ function createRuntimeHost() {
     }
   }
 
+  async function invokeControl(pluginId, action, params = {}) {
+    const rawId = String(pluginId || '').trim();
+    const handler = controllers.get(rawId) || controllers.get(`ext:${rawId}`) || null;
+    if (!handler) {
+      return {
+        ok: false,
+        code: 'CONTROL_NOT_AVAILABLE',
+        error: `扩展 "${rawId}" 当前未启用或未注册实时控制接口`,
+      };
+    }
+    try {
+      return await handler(String(action || '').trim(), params || {});
+    } catch (e) {
+      return {
+        ok: false,
+        code: 'CONTROL_ERROR',
+        error: e?.message || `扩展 "${rawId}" 执行控制指令 "${action}" 失败`,
+      };
+    }
+  }
+
   return {
     createScope,
     runBeforeInbound,
@@ -202,6 +235,11 @@ function createRuntimeHost() {
     runBeforeReply,
     runAfterReply,
     runCustomCommand,
+    invokeControl,
+    hasControl: (pluginId) => {
+      const rawId = String(pluginId || '').trim();
+      return controllers.has(rawId) || controllers.has(`ext:${rawId}`);
+    },
     disposePlugin,
     disposeAll,
     listScopes: () => [...scopes.keys()],

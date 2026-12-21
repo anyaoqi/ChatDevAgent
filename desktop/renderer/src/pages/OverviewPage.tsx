@@ -273,7 +273,7 @@ export function OverviewPage({
         <div className={external ? 'service-banner external' : 'service-banner'}>
           {external ? <Activity size={21} /> : <AlertTriangle size={21} />}
           <div>
-            <strong>{external ? '已有 ChatDevAgent 在运行' : '其他程序占用了服务端口'} · {runtime.portOwner?.port ?? config.system.port}</strong>
+            <strong>{external ? '已有 ChatBotLink 服务在运行' : '其他程序占用了服务端口'} · {runtime.portOwner?.port ?? config.system.port}</strong>
             <div>{external ? '桌面端无法管理该服务。要切换到桌面端，请先停止原服务，再重新检测。'
               : '请先释放端口，或在网络设置中更换端口。'}</div>
             {owner && (owner.pid || owner.processName) && (

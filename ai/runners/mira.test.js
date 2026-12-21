@@ -824,3 +824,64 @@ test('runInChatMode: 主会话等待期间遇 Mira 重启瞬态失败时自动�
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('runInChatMode: chat post 输出完整有效回执后进程挂起时自动收尾并正常进入 wait 回推', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mira-post-hang-'));
+  const stateFile = path.join(tmpDir, 'state.json');
+
+  const fakeCli = createFakeMiraCli(tmpDir, [
+    'const fs = require("node:fs");',
+    `const stateFile = ${JSON.stringify(stateFile)};`,
+    'const args = process.argv.slice(2);',
+    'const state = fs.existsSync(stateFile) ? JSON.parse(fs.readFileSync(stateFile, "utf8")) : { postCount: 0, waitCount: 0 };',
+    'if (args[0] === "chat" && args[1] === "post") {',
+    '  state.postCount += 1;',
+    '  fs.writeFileSync(stateFile, JSON.stringify(state), "utf8");',
+    '  process.stdout.write(JSON.stringify({ ok: true, seq: 410, sequencer: "elsewhere" }) + "\\n");',
+    '  // 模拟 sequencer=elsewhere 场景下子进程残留句柄挂起不退出',
+    '  setTimeout(() => process.exit(0), 15000);',
+    '  return;',
+    '}',
+    'if (args[0] === "chat" && args[1] === "wait") {',
+    '  state.waitCount += 1;',
+    '  fs.writeFileSync(stateFile, JSON.stringify(state), "utf8");',
+    '  console.log(JSON.stringify({ seq: 411, kind: "message", by: "ai-dev-agent", reply: 410, text: "✅ 缺陷巡检完成：当前无新增待处理缺陷（队列 0）", card: { type: "assist", state: "done", request: 410, session: "claude:main" } }));',
+    '  process.exit(0);',
+    '}',
+    'process.exit(2);',
+  ].join('\n'));
+
+  try {
+    const t0 = Date.now();
+    const res = await mira.run(
+      '[消息内容]\n执行一轮缺陷巡检',
+      null,
+      null,
+      [],
+      {
+        miraCliPath: fakeCli,
+        miraMode: 'chat',
+        miraAssistant: 'dev-agent',
+        miraChatRoom: TARGET.room,
+        miraChatAs: TARGET.asUid,
+        agentTimeoutMs: 60000,
+      },
+      {
+        channel: 'weaver-oa',
+        chatId: 'chat-410',
+        senderName: '定时巡检',
+        question: '执行一轮缺陷巡检',
+      }
+    );
+    const elapsed = Date.now() - t0;
+
+    const state = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
+    assert.equal(res.ok, true);
+    assert.match(res.text, /缺陷巡检完成/);
+    assert.equal(state.postCount, 1);
+    assert.equal(state.waitCount, 1);
+    assert.ok(elapsed < 8000, `收到完整 post 回执后应快速收尾进入 wait，实际耗时 ${elapsed}ms`);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

@@ -1,3 +1,4 @@
+const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { fileURLToPath } = require('node:url');
@@ -34,6 +35,33 @@ function isTrustedRendererUrl(targetUrl, { rendererIndexHtml = '', devServerUrl 
   }
 
   return false;
+}
+
+function resolveVersionedIconPath(icoPath, cacheDir) {
+  if (!icoPath || !fs.existsSync(icoPath)) return '';
+  if (!cacheDir) return icoPath;
+  try {
+    const buf = fs.readFileSync(icoPath);
+    const hash = crypto.createHash('sha1').update(buf).digest('hex').slice(0, 8);
+    fs.mkdirSync(cacheDir, { recursive: true });
+    const fileName = `brand-icon-${hash}.ico`;
+    const target = path.join(cacheDir, fileName);
+    if (!fs.existsSync(target)) {
+      fs.writeFileSync(target, buf);
+      for (const entry of fs.readdirSync(cacheDir)) {
+        if (entry !== fileName && /^brand-icon-[a-f0-9]+\.ico$/i.test(entry)) {
+          try {
+            fs.unlinkSync(path.join(cacheDir, entry));
+          } catch {
+            // 旧缓存图标可能仍被系统句柄短暂占用，下次启动再清理
+          }
+        }
+      }
+    }
+    return target;
+  } catch {
+    return icoPath;
+  }
 }
 
 const TITLEBAR_OVERLAY_HEIGHT = 47;
@@ -99,13 +127,19 @@ function createWindowManager({
     const chrome = getWindowChromeColors(isDark, overlayDimmed);
     readyToShow = false;
 
+    const isPackaged = Boolean(app?.isPackaged);
+    const rawIcoPath = path.resolve(__dirname, '..', 'build', 'icon.ico');
+    const devIcoPath = process.platform === 'win32' && !isPackaged && fs.existsSync(rawIcoPath)
+      ? resolveVersionedIconPath(rawIcoPath, app.getPath('userData'))
+      : '';
+
     win = new BrowserWindow({
       width: safeBounds.width,
       height: safeBounds.height,
       minWidth: 960,
       minHeight: 620,
       ...(Number.isFinite(safeBounds.x) && Number.isFinite(safeBounds.y) ? { x: safeBounds.x, y: safeBounds.y } : {}),
-      title: 'ChatDevAgent',
+      title: '鹊桥 · ChatBotLink',
       backgroundColor: chrome.bg,
       ...(process.platform === 'win32'
         ? {
@@ -119,7 +153,7 @@ function createWindowManager({
         : {}),
       show: false,
       autoHideMenuBar: true,
-      icon: getBrandIcon(),
+      icon: devIcoPath || getBrandIcon(),
       webPreferences: {
         preload: preloadPath,
         contextIsolation: true,
@@ -133,17 +167,15 @@ function createWindowManager({
 
     if (process.platform === 'win32' && typeof win.setAppDetails === 'function') {
       try {
-        const icoPath = path.resolve(__dirname, '..', 'build', 'icon.ico');
         const desktopRoot = path.resolve(__dirname, '..');
-        const isPackaged = Boolean(app?.isPackaged);
         win.setAppDetails({
           appId: appUserModelId,
-          appIconPath: !isPackaged && fs.existsSync(icoPath) ? icoPath : process.execPath,
+          appIconPath: devIcoPath || process.execPath,
           appIconIndex: 0,
           relaunchCommand: isPackaged
             ? `"${process.execPath}"`
             : `"${process.execPath}" "${desktopRoot}"`,
-          relaunchDisplayName: 'ChatDevAgent',
+          relaunchDisplayName: '鹊桥（ChatBotLink）',
         });
       } catch {
         // 忽略旧环境不支持 setAppDetails 的情况
@@ -294,4 +326,4 @@ function createWindowManager({
   };
 }
 
-module.exports = { createWindowManager, isTrustedRendererUrl };
+module.exports = { createWindowManager, isTrustedRendererUrl, resolveVersionedIconPath };

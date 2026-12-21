@@ -21,6 +21,7 @@ const {
   NON_RESTART_ENV_KEYS,
   upsertAgentConnection,
   rebindAgentConnection,
+  unbindAgentConnection,
   clearAgentSessionsOnDisk,
   setAgentConnectionEnabled,
   deleteAgentConnection,
@@ -58,10 +59,19 @@ const {
   inspectChannelPlugins,
   installChannelSdk,
   testChannelAuth,
+  fetchChannelBotProfile,
   requestWechatQr,
   pollWechatQr,
 } = require('./channel-manager');
 const { inspectConnectionTestLogs } = require('./connection-test-log');
+const {
+  listPatrolSchedules,
+  upsertPatrolSchedule,
+  togglePatrolSchedule,
+  runPatrolNow,
+  deletePatrolSchedule,
+} = require('./patrol-manager');
+const { isAllowedGithubUrl } = require('./updater');
 
 const FORBIDDEN_RENDERER_ENV_KEYS = new Set([
   'CHANNEL_PLUGIN_DIRS',
@@ -134,6 +144,7 @@ function createIpcHandlers({
   homeCtx,
   supervisor,
   windowManager,
+  updater = null,
   rendererIndexHtml = '',
   devServerUrl = '',
   onPrefsChanged,
@@ -385,8 +396,8 @@ function createIpcHandlers({
     const win = windowManager.getWindow();
     const res = await dialog.showSaveDialog(win || undefined, {
       title: '导出脱敏团队模板',
-      defaultPath: path.join(os.homedir(), 'chatdevagent-team-template.json'),
-      filters: [{ name: 'ChatDevAgent 模板 (JSON)', extensions: ['json'] }],
+      defaultPath: path.join(os.homedir(), 'chatbotlink-team-template.json'),
+      filters: [{ name: 'ChatBotLink 模板 (JSON)', extensions: ['json'] }],
     });
     if (res.canceled || !res.filePath) {
       return { ok: true, canceled: true };
@@ -477,7 +488,7 @@ function createIpcHandlers({
     const win = windowManager.getWindow();
     const saveRes = await dialog.showSaveDialog(win || undefined, {
       title: '导出脱敏诊断包',
-      defaultPath: path.join(os.homedir(), `chatdevagent-diagnostics-${stamp}.zip`),
+      defaultPath: path.join(os.homedir(), `chatbotlink-diagnostics-${stamp}.zip`),
       filters: [{ name: 'ZIP 诊断包', extensions: ['zip'] }],
     });
     if (saveRes.canceled || !saveRes.filePath) {
@@ -547,7 +558,7 @@ function createIpcHandlers({
         return {
           ok: false,
           code: 'LEGACY_SERVICE_RUNNING',
-          error: `检测到端口 ${port} 上仍有旧版 ChatDevAgent 服务运行中（PID ${owner.pid || '未知'}）。按迁移交接规范，请先停止旧服务后再执行导入（避免双实例并发收信或重复恢复 Mira 监听）。`,
+          error: `检测到端口 ${port} 上仍有外部 ChatBotLink / 旧版 ChatDevAgent 服务运行中（PID ${owner.pid || '未知'}）。按迁移交接规范，请先停止旧服务后再执行导入（避免双实例并发收信或重复恢复 Mira 监听）。`,
         };
       }
     }
@@ -714,6 +725,16 @@ function createIpcHandlers({
     payload.channelId || 'weaver-oa',
     payload.overrides || {},
   ));
+  handle('channels.fetchBotProfile', async (payload = {}) => {
+    const channelId = String(payload.channelId || 'weaver-oa').trim();
+    if (!VALID_CHANNEL_IDS.has(channelId)) {
+      return { ok: false, channelId, name: '', botId: '', source: 'error', error: `无效的平台标识：${channelId}` };
+    }
+    return fetchChannelBotProfile(homeCtx.homeDir, channelId, {
+      agentId: String(payload.agentId || '').trim(),
+      webhookPath: String(payload.webhookPath || '').trim(),
+    });
+  });
   handle('channels.setVerified', async (payload = {}) => {
     const id = String(payload.channelId || '').trim();
     if (!VALID_CHANNEL_IDS.has(id)) {
@@ -921,6 +942,65 @@ function createIpcHandlers({
     }
   });
 
+  // 断开平台机器人与本地助手的关联：暂停接单 -> 排空在途任务 -> 清空本地助手绑定并置为草稿 -> 清空旧会话 -> 恢复接单
+  handle('connections.unbind', async (payload = {}) => {
+    const id = String(payload.id || '').trim();
+    if (!id) return { ok: false, code: 'VALIDATION_ERROR', error: '缺少要断开的连接 ID' };
+    const isLive = supervisor.status === 'running';
+    let pausedHere = false;
+    let clearedSessions = 0;
+
+    try {
+      if (isLive) {
+        await supervisor.pauseIntake(id);
+        pausedHere = true;
+        const drainRes = await supervisor.drainAgent(id, { timeoutMs: 8000 });
+        if (!drainRes?.drained) {
+          await supervisor.resumeIntake(id).catch(() => {});
+          pausedHere = false;
+          return {
+            ok: false,
+            code: 'AGENT_BUSY',
+            error: '该连接仍有运行中任务未结束，请稍后再试断开连接。',
+          };
+        }
+      }
+
+      const writeRes = unbindAgentConnection(homeCtx.homeDir, id, {
+        expectedMtimeMs: payload.expectedMtimeMs,
+        reason: `connection-unbind:${id}`,
+      });
+      if (!writeRes.ok) {
+        if (pausedHere) await supervisor.resumeIntake(id).catch(() => {});
+        return writeRes;
+      }
+
+      if (isLive) {
+        const resetRes = await supervisor.resetSession({ agentId: id }).catch(() => ({ removedCount: 0 }));
+        clearedSessions = resetRes?.removedCount || 0;
+        await supervisor.resumeIntake(id).catch(() => {});
+        pausedHere = false;
+        await supervisor.refreshSnapshot();
+      } else {
+        const diskReset = clearAgentSessionsOnDisk(homeCtx.homeDir, id);
+        clearedSessions = diskReset.removedCount || 0;
+      }
+
+      const config = readConfiguration(homeCtx.homeDir);
+      supervisor.evaluateConfig();
+      return {
+        ok: true,
+        result: { ...writeRes, clearedSessions },
+        config,
+        backups: listBackups(homeCtx.homeDir),
+        runtimeState: supervisor.getState(),
+      };
+    } catch (e) {
+      if (pausedHere) await supervisor.resumeIntake(id).catch(() => {});
+      return { ok: false, error: e.message || '断开连接过程异常，已保留原绑定' };
+    }
+  });
+
   handle('connections.toggleEnabled', async (payload = {}) => {
     const res = setAgentConnectionEnabled(homeCtx.homeDir, payload.id, Boolean(payload.enabled), {
       draft: Boolean(payload.draft),
@@ -930,10 +1010,26 @@ function createIpcHandlers({
   });
 
   handle('connections.delete', async (payload = {}) => {
-    const res = deleteAgentConnection(homeCtx.homeDir, payload.id, {
+    const id = String(payload.id || '').trim();
+    const res = deleteAgentConnection(homeCtx.homeDir, id, {
       expectedMtimeMs: payload.expectedMtimeMs,
     });
-    return syncAfterConfigWrite(res);
+    if (!res.ok) return res;
+    let clearedSessions = 0;
+    if (id) {
+      if (supervisor.status === 'running') {
+        const resetRes = await supervisor.resetSession({ agentId: id }).catch(() => ({ removedCount: 0 }));
+        clearedSessions = resetRes?.removedCount || 0;
+      } else {
+        const diskReset = clearAgentSessionsOnDisk(homeCtx.homeDir, id);
+        clearedSessions = diskReset.removedCount || 0;
+      }
+    }
+    const syncRes = await syncAfterConfigWrite(res);
+    if (syncRes.ok && syncRes.result) {
+      syncRes.result = { ...syncRes.result, clearedSessions };
+    }
+    return syncRes;
   });
 
   handle('groups.upsert', async (payload = {}) => {
@@ -965,6 +1061,13 @@ function createIpcHandlers({
     });
     return syncAfterConfigWrite(res);
   });
+
+  // 缺陷巡检任务实时管理（在线走核心扩展实时生效，离线兼容读写磁盘排期）
+  handle('patrol.list', async () => listPatrolSchedules(homeCtx.homeDir, supervisor));
+  handle('patrol.upsert', async (payload = {}) => upsertPatrolSchedule(homeCtx.homeDir, supervisor, payload));
+  handle('patrol.toggle', async (payload = {}) => togglePatrolSchedule(homeCtx.homeDir, supervisor, payload));
+  handle('patrol.runNow', async (payload = {}) => runPatrolNow(homeCtx.homeDir, supervisor, payload));
+  handle('patrol.delete', async (payload = {}) => deletePatrolSchedule(homeCtx.homeDir, supervisor, payload));
 
   handle('system.pickDirectory', async (payload = {}) => {
     const win = windowManager.getWindow();
@@ -1007,6 +1110,47 @@ function createIpcHandlers({
       windowManager.setOverlayDimmed(Boolean(payload?.dimmed));
     }
     return { ok: true };
+  });
+
+  // 应用自动更新（GitHub Releases）
+  handle('updater.getState', async () => (updater ? updater.getState() : null));
+  handle('updater.check', async (payload = {}) => {
+    if (!updater) return { ok: false, error: '当前运行环境不支持检查更新' };
+    return updater.checkForUpdates({ manual: payload?.manual !== false });
+  });
+  handle('updater.download', async () => {
+    if (!updater) return { ok: false, error: '当前运行环境不支持下载更新' };
+    return updater.downloadUpdate();
+  });
+  handle('updater.cancelDownload', async () => {
+    if (!updater) return { ok: false };
+    return updater.cancelDownload();
+  });
+  handle('updater.install', async () => {
+    if (!updater) return { ok: false, error: '当前运行环境不支持安装更新' };
+    return updater.installUpdate();
+  });
+  handle('updater.ignoreVersion', async (payload = {}) => {
+    if (!updater) return { ok: false };
+    return payload?.clear
+      ? updater.clearIgnoredVersion()
+      : updater.ignoreVersion(payload?.version || '');
+  });
+  handle('updater.openReleasePage', async () => {
+    const url = updater?.getState?.()?.releaseUrl || '';
+    if (!isAllowedGithubUrl(url)) {
+      return { ok: false, error: '无效的发布页地址' };
+    }
+    await shell.openExternal(url);
+    return { ok: true, url };
+  });
+  handle('updater.openChangelog', async () => {
+    const url = updater?.getState?.()?.changelogUrl || '';
+    if (!isAllowedGithubUrl(url)) {
+      return { ok: false, error: '无效的更新日志地址' };
+    }
+    await shell.openExternal(url);
+    return { ok: true, url };
   });
 
   handle('app.quitSafely', async () => {

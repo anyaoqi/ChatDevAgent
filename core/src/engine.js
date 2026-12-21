@@ -602,6 +602,19 @@ function createEngine({ config, storage, groupManager, agentManager, taskRegistr
     return lines.join('\n');
   }
 
+  function matchesSilentFilter(text, meta) {
+    if (!text || !meta) return false;
+    const silentToken = typeof meta.silentToken === 'string' && meta.silentToken ? meta.silentToken : '';
+    if (silentToken && text.includes(silentToken)) return true;
+    if (meta.silentPattern) {
+      try {
+        const re = meta.silentPattern instanceof RegExp ? meta.silentPattern : new RegExp(String(meta.silentPattern));
+        if (re.test(text)) return true;
+      } catch { /* 忽略非法正则 */ }
+    }
+    return false;
+  }
+
   async function deliverBackgroundReply(delivery = {}, background = {}) {
     const channel = String(delivery.channel || '').trim();
     const chatId = String(delivery.chatId || '').trim();
@@ -609,9 +622,9 @@ function createEngine({ config, storage, groupManager, agentManager, taskRegistr
 
     const ch = channelRegistry.get(channel);
     const chCaps = ch?.capabilities || {};
+    const bgAgent = delivery.agentId && agentManager ? agentManager.getById(delivery.agentId) : null;
     let backgroundAnswer = formatChannelReply(background.text || '', chCaps);
     if (backgroundAnswer && runtimeHost && typeof runtimeHost.runBeforeReply === 'function') {
-      const bgAgent = delivery.agentId && agentManager ? agentManager.getById(delivery.agentId) : null;
       backgroundAnswer = await runtimeHost.runBeforeReply(backgroundAnswer, {
         channel,
         chatId,
@@ -621,10 +634,13 @@ function createEngine({ config, storage, groupManager, agentManager, taskRegistr
     }
     if (!backgroundAnswer) return { pushed: false, skipped: true };
 
+    const isSilentReply = matchesSilentFilter(backgroundAnswer, delivery.meta);
     let backgroundPushed = false;
     let backgroundPushError = null;
     try {
-      if (config.pushEnabled) {
+      if (isSilentReply) {
+        console.log(`[后台静默] 通道=${channel} 群=${chatId} 命中静默条件，不推群聊 (${summarizeTextForLog(backgroundAnswer)})`);
+      } else if (config.pushEnabled) {
         await sendViaChannel(channel, {
           chatId,
           text: backgroundAnswer,
@@ -639,6 +655,7 @@ function createEngine({ config, storage, groupManager, agentManager, taskRegistr
       backgroundPushError = e.message;
       console.log(`[后台结果回推失败] 通道=${channel} 群=${chatId} ${e.message}`);
     }
+    const bgState = background.state === 'asking' ? 'background-asking' : 'background-done';
     appendJsonl(config.replyLog, {
       time: new Date().toISOString(),
       channel,
@@ -647,7 +664,7 @@ function createEngine({ config, storage, groupManager, agentManager, taskRegistr
       from: delivery.senderId || '',
       question: delivery.question || '',
       answer: backgroundAnswer,
-      state: background.state === 'asking' ? 'background-asking' : 'background-done',
+      state: bgState,
       taskId: background.taskId || null,
       agentError: null,
       pushed: backgroundPushed,
@@ -658,25 +675,48 @@ function createEngine({ config, storage, groupManager, agentManager, taskRegistr
       receiptError: null,
     });
     console.log(`[后台回答] (${summarizeTextForLog(backgroundAnswer)})`);
-    console.log(`[后台已回推] ${backgroundPushed}${backgroundPushError ? ` (${backgroundPushError})` : ''}`);
+    console.log(`[后台已回推] ${backgroundPushed}${backgroundPushError ? ` (${backgroundPushError})` : (isSilentReply ? '（静默拦截）' : '')}`);
     const pushStep = {
       stage: 'push',
       level: backgroundPushError ? 'error' : 'info',
       channel,
       agentId: delivery.agentId || '',
       chatId,
-      pushStatus: backgroundPushError ? 'failed' : (backgroundPushed ? 'pushed' : 'skipped'),
+      pushStatus: backgroundPushError ? 'failed' : (backgroundPushed ? 'pushed' : (isSilentReply ? 'silent' : 'skipped')),
       pushError: backgroundPushError || '',
       summary: backgroundPushError
         ? `后台回推失败：${backgroundPushError}`
-        : (backgroundPushed ? '后台任务结果已原路回推' : '后台任务结果按配置跳过回推'),
+        : (backgroundPushed
+          ? '后台任务结果已原路回推'
+          : (isSilentReply ? '后台任务静默处理（未外发群消息）' : '后台任务结果按配置跳过回推')),
     };
     if (delivery.traceId) {
       emitTrace(delivery.traceId, pushStep);
     } else {
       emitState(pushStep);
     }
-    return { pushed: backgroundPushed, error: backgroundPushError };
+    if (runtimeHost && typeof runtimeHost.runAfterReply === 'function') {
+      await runtimeHost.runAfterReply({
+        channel,
+        chatId,
+        senderId: delivery.senderId || '',
+        senderName: delivery.senderName || '',
+        question: delivery.question || '',
+        answer: backgroundAnswer,
+        error: null,
+        pushed: backgroundPushed,
+        suppressed: isSilentReply,
+        pushError: backgroundPushError,
+        taskId: background.taskId || null,
+        contextTokens: null,
+        meta: delivery.meta || {},
+        agent: bgAgent,
+        state: bgState,
+        runnerSilent: false,
+        isBackground: true,
+      });
+    }
+    return { pushed: backgroundPushed, suppressed: isSilentReply, error: backgroundPushError };
   }
 
   async function handleJob(job) {
@@ -772,7 +812,7 @@ function createEngine({ config, storage, groupManager, agentManager, taskRegistr
     }
     if (runtimeHost) {
       promptText = await runtimeHost.runBeforePrompt(promptText, {
-        channel, chatId, chatType, senderId, senderName, question, history, images, files, ref, agent, groupCtx, delegate,
+        channel, chatId, chatType, senderId, senderName, question, history, images, files, ref, agent, groupCtx, delegate, meta,
       });
     }
 
@@ -832,8 +872,8 @@ function createEngine({ config, storage, groupManager, agentManager, taskRegistr
     try {
       r = await backendRunner.runAgent(promptText, existing, images, runCtx);
 
-      // 复用旧会话失败时退回新会话重试一次（刻意静默的后台结果不重试）
-      if (existing && (!r.ok || (!r.text && !r.silent))) {
+      // 复用旧会话失败时退回新会话重试一次（刻意静默的后台结果或无会话概念的 chat 模式不重试，避免重复发消息）
+      if (existing && !r.noSessionRetry && (!r.ok || (!r.text && !r.silent))) {
         console.log(`[会话] 通道=${channel} 群=${chatId} 复用 ${existing} 失败，退回新会话重试`);
         storage.forgetSession(channel, sessionChatId);
         r = await backendRunner.runAgent(promptText, null, images, runCtx);
@@ -898,17 +938,7 @@ function createEngine({ config, storage, groupManager, agentManager, taskRegistr
     let pushed = false;
     let suppressed = runnerSilent;
     let pushError = null;
-    const silentToken = typeof meta?.silentToken === 'string' && meta.silentToken ? meta.silentToken : '';
-    let silentPatternHit = false;
-    if (answer && meta?.silentPattern) {
-      try {
-        const re = meta.silentPattern instanceof RegExp ? meta.silentPattern : new RegExp(String(meta.silentPattern));
-        silentPatternHit = re.test(answer);
-      } catch { /* 忽略非法正则 */ }
-    }
-    const isSilentReply = Boolean(
-      runnerSilent || (answer && ((silentToken && answer.includes(silentToken)) || silentPatternHit))
-    );
+    const isSilentReply = Boolean(runnerSilent || matchesSilentFilter(answer, meta));
     const useNativeQuote = Boolean(chCaps.nativeQuote && chatId && replyMsgId);
     const needTextQuoteHeader = !useNativeQuote && Boolean(quoteSummary) && !meta?.suppressQuoteHeader && (
       receiptSent || queuedNoticeSent || (Date.now() - started) >= 10000 || (Array.isArray(history) && history.length > 0)
@@ -1003,7 +1033,7 @@ function createEngine({ config, storage, groupManager, agentManager, taskRegistr
 
     if (runtimeHost) {
       await runtimeHost.runAfterReply({
-        channel, chatId, senderId, senderName, question, answer, error, pushed, suppressed, pushError, taskId, contextTokens, meta, agent,
+        channel, chatId, senderId, senderName, question, answer, error, pushed, suppressed, pushError, taskId, contextTokens, meta, agent, state, runnerSilent,
       });
     }
   }

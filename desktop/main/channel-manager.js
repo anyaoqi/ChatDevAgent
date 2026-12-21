@@ -6,6 +6,7 @@ const {
   buildHomePaths,
   ensureHomeLayout,
   loadEffectiveEnvMap,
+  readConfiguration,
   readDesktopPrefs,
   atomicWriteFile,
 } = requireCore('src/configuration');
@@ -431,11 +432,200 @@ async function pollWechatQr(homeDir, qrcode) {
   }
 }
 
+/**
+ * 尝试自动获取平台机器人展示名称与基础身份（只读，不向群发消息）：
+ * - feishu：使用已保存应用凭证请求 /open-apis/bot/v3/info 拉取 app_name 与 open_id
+ * - weaver-oa：优先读取已配置或 oa-runtime-meta.json 中自动学习到的机器人名称与 UID
+ * - wechat：读取本地扫码登录态中的 botId / botName
+ * - dingtalk / wecom：返回已配置基础标识并说明待首次消息同步
+ */
+async function fetchChannelBotProfile(homeDir, channelId, { agentId = '', webhookPath = '' } = {}) {
+  const id = String(channelId || '').trim();
+  const cleanAgentId = String(agentId || '').trim();
+  const cleanWebhookPath = String(webhookPath || '').trim();
+  const rawEnv = readRawEnv(homeDir);
+
+  if (id === 'feishu') {
+    const appId = String(rawEnv.FEISHU_APP_ID || '').trim();
+    const appSecret = String(rawEnv.FEISHU_APP_SECRET || '').trim();
+    if (!appId || !appSecret) {
+      return {
+        ok: true,
+        channelId: id,
+        name: '',
+        botId: appId,
+        source: 'missing_credentials',
+        note: '请先在「平台机器人 → 飞书」填写 App ID 与 App Secret，保存后可自动获取机器人名称。',
+      };
+    }
+    const ac = new AbortController();
+    const t = setTimeout(() => ac.abort(), 7000);
+    try {
+      const tkRes = await fetch('https://open.feishu.cn/open-apis/auth/v3/tenant_access_token/internal', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ app_id: appId, app_secret: appSecret }),
+        signal: ac.signal,
+      });
+      const tkData = await tkRes.json().catch(() => ({}));
+      if (tkData?.code !== 0 || !tkData?.tenant_access_token) {
+        return {
+          ok: false,
+          channelId: id,
+          name: '',
+          botId: appId,
+          source: 'error',
+          error: `获取飞书令牌失败：${tkData?.msg || `HTTP ${tkRes.status}`}`,
+        };
+      }
+      const infoRes = await fetch('https://open.feishu.cn/open-apis/bot/v3/info', {
+        method: 'GET',
+        headers: { Authorization: `Bearer ${tkData.tenant_access_token}` },
+        signal: ac.signal,
+      });
+      const infoData = await infoRes.json().catch(() => ({}));
+      const bot = infoData?.bot || infoData?.data?.bot || null;
+      const botName = String(bot?.app_name || bot?.name || '').trim();
+      const openId = String(bot?.open_id || '').trim();
+      if (botName) {
+        return {
+          ok: true,
+          channelId: id,
+          name: botName,
+          botId: openId || appId,
+          source: 'platform_api',
+          note: '已从飞书开放平台自动获取机器人名称。',
+        };
+      }
+      return {
+        ok: true,
+        channelId: id,
+        name: '',
+        botId: openId || appId,
+        source: 'unavailable',
+        note: '未能从飞书接口读取机器人名称，请手动输入或检查应用是否已启用机器人能力。',
+      };
+    } catch (e) {
+      return {
+        ok: false,
+        channelId: id,
+        name: '',
+        botId: appId,
+        source: 'error',
+        error: e.name === 'AbortError' ? '获取飞书机器人信息超时' : `获取飞书机器人信息失败：${e.message}`,
+      };
+    } finally {
+      clearTimeout(t);
+    }
+  }
+
+  if (id === 'weaver-oa') {
+    const cfg = readConfiguration(homeDir, { includePreviews: false });
+    const matchedConn = cfg.connections.find((c) => (
+      (cleanAgentId && c.id === cleanAgentId)
+      || (cleanWebhookPath && c.channelBindings['weaver-oa']?.webhookPath === cleanWebhookPath)
+    ));
+    const oaBinding = matchedConn?.channelBindings?.['weaver-oa'];
+    const bindingName = String(oaBinding?.name || '').trim();
+    if (bindingName && bindingName !== matchedConn?.id) {
+      return {
+        ok: true,
+        channelId: id,
+        name: bindingName,
+        botId: String(oaBinding?.uid || '').trim(),
+        source: 'learned',
+        note: '已自动读取该 OA 机器人的名称。',
+      };
+    }
+
+    const paths = buildHomePaths(homeDir);
+    const meta = readJsonSafe(path.join(paths.dataDir, 'oa-runtime-meta.json'));
+    if (meta && typeof meta === 'object') {
+      for (const scopeVal of Object.values(meta)) {
+        if (!scopeVal || typeof scopeVal !== 'object') continue;
+        const namesMap = scopeVal.robotNames && typeof scopeVal.robotNames === 'object' ? scopeVal.robotNames : {};
+        const uidsMap = scopeVal.robotUids && typeof scopeVal.robotUids === 'object' ? scopeVal.robotUids : {};
+        const routesMap = scopeVal.robotRoutes && typeof scopeVal.robotRoutes === 'object' ? scopeVal.robotRoutes : {};
+        let hitKey = '';
+        if (cleanAgentId && namesMap[cleanAgentId]) {
+          hitKey = cleanAgentId;
+        } else if (cleanWebhookPath) {
+          for (const [k, r] of Object.entries(routesMap)) {
+            if (String(r || '').trim() === cleanWebhookPath && namesMap[k]) {
+              hitKey = k;
+              break;
+            }
+          }
+        }
+        if (hitKey && String(namesMap[hitKey] || '').trim()) {
+          return {
+            ok: true,
+            channelId: id,
+            name: String(namesMap[hitKey]).trim(),
+            botId: String(uidsMap[hitKey] || '').trim(),
+            source: 'learned',
+            note: '已从本机学习记录中自动获取 OA 机器人名称。',
+          };
+        }
+      }
+    }
+
+    return {
+      ok: true,
+      channelId: id,
+      name: '',
+      botId: String(oaBinding?.uid || '').trim(),
+      source: 'awaiting_callback',
+      note: '泛微 OA 无提前反查机器人名称接口，留空启用后收到首条消息将自动同步 OA 机器人名称，也可现在手动输入。',
+    };
+  }
+
+  if (id === 'wechat') {
+    const authFile = resolveWechatAuthPath(homeDir, rawEnv);
+    const auth = readJsonSafe(authFile);
+    const botId = String(auth?.botId || '').trim();
+    const name = String(auth?.botName || botId || '').trim();
+    return {
+      ok: true,
+      channelId: id,
+      name,
+      botId,
+      source: name ? 'local_auth' : 'awaiting_callback',
+      note: name ? '已从本机微信登录状态自动读取标识。' : '扫码登录微信后将自动获取标识，也可现在手动输入。',
+    };
+  }
+
+  if (id === 'dingtalk') {
+    return {
+      ok: true,
+      channelId: id,
+      name: '',
+      botId: String(rawEnv.DINGTALK_ROBOT_CODE || rawEnv.DINGTALK_CLIENT_ID || '').trim(),
+      source: 'awaiting_callback',
+      note: '钉钉机器人名称可手动输入，留空时将使用默认展示名。',
+    };
+  }
+
+  if (id === 'wecom') {
+    return {
+      ok: true,
+      channelId: id,
+      name: '',
+      botId: String(rawEnv.WECOM_BOT_ID || '').trim(),
+      source: 'awaiting_callback',
+      note: '企业微信机器人名称可手动输入，留空时将使用默认展示名。',
+    };
+  }
+
+  return { ok: false, channelId: id, name: '', botId: '', source: 'error', error: `未知通道：${id}` };
+}
+
 module.exports = {
   resolveWechatAuthPath,
   inspectChannelPlugins,
   installChannelSdk,
   testChannelAuth,
+  fetchChannelBotProfile,
   buildQrMatrix,
   requestWechatQr,
   pollWechatQr,

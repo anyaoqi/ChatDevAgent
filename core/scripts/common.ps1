@@ -1,4 +1,4 @@
-﻿# ChatDevAgent 公共运维脚本辅助函数（供 core/scripts/service.ps1 与 ai/plugin/scripts/install.ps1 共用）
+﻿# ChatBotLink（鹊桥）公共运维脚本辅助函数（供 core/scripts/service.ps1 与 ai/plugin/scripts/install.ps1 共用）
 
 function Get-WeaverConfiguredPort {
     param(

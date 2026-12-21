@@ -341,6 +341,26 @@ function resolveChatType(body) {
   return Number(src) === 0 ? 'private' : 'group';
 }
 
+// 识别「仅含基础机器人元信息、缺少事件与消息字段」的残缺 OA 回调包
+// （常见于 OA 后台新建机器人后漏配回调参数/字段映射，仅推来 robotUid/robotName/robotToken 等约 200B 基础字段）
+function isIncompleteCallbackPayload(body, inner) {
+  if (!body || typeof body !== 'object') return false;
+  const hasEventType = body['事件类型'] !== undefined && body['事件类型'] !== null && String(body['事件类型']).trim() !== '';
+  const hasGroup = hasGroupId(body);
+  const hasRawMessage = Boolean(String(body['消息内容'] || '').trim());
+  const hasTriggerText = Boolean(String(body['触发内容'] || '').trim());
+  const hasMemberChange = Boolean(
+    String(body['群用户变动类型'] ?? '').trim()
+    || (Array.isArray(body['加入群用户列表']) && body['加入群用户列表'].length > 0)
+    || (Array.isArray(body['退出群用户列表']) && body['退出群用户列表'].length > 0),
+  );
+  const hasInnerContent = Boolean(inner && typeof inner === 'object' && Object.keys(inner).length > 0);
+  if (hasEventType || hasGroup || hasRawMessage || hasTriggerText || hasMemberChange || hasInnerContent) {
+    return false;
+  }
+  return Boolean(body.robotUid || body.robotName || body.robotToken || body.robotCid || body.dbgRequestId);
+}
+
 // 识别非聊天消息的系统/成员变动事件（避免写入群聊历史或误触发机器人回复）
 function getNonMessageEventReason(body, inner) {
   if (!body || typeof body !== 'object') return '空报文';
@@ -381,5 +401,6 @@ module.exports = {
   extractMentionedUsers,
   isUidMentioned,
   resolveChatType,
+  isIncompleteCallbackPayload,
   getNonMessageEventReason,
 };

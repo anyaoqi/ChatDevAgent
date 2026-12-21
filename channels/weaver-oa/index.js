@@ -22,6 +22,7 @@ const {
   extractMentionedUsers,
   isUidMentioned,
   resolveChatType,
+  isIncompleteCallbackPayload,
   getNonMessageEventReason,
 } = require('./parser');
 
@@ -332,6 +333,47 @@ function createWeaverOaChannel(coreConfig) {
           }
         }
         lastInboundAt = Date.now();
+
+        if (isIncompleteCallbackPayload(body, inner)) {
+          const bodyKeys = Object.keys(body).slice(0, 20);
+          logSanitizedRequest('missing_callback_fields', req, pathname, {
+            agentId: botCfg.agentId || 'default',
+            eventType: null,
+            chatId: '',
+            senderId: '',
+            robotUid: callbackRobotUid || botCfg.uid || '',
+            robotName: String(body.robotName || botCfg.name || ''),
+            hasRobotToken: Boolean(body.robotToken),
+            bodyBytes: Buffer.byteLength(String(raw || ''), 'utf8'),
+            bodyKeys,
+          });
+          console.log(`[警告] 收到 OA 回调但缺少事件与消息字段 route=${pathname} agent=${botCfg.agentId || 'default'} keys=[${bodyKeys.join(', ')}]（请在泛微 OA 后台检查该机器人的回调参数配置）`);
+          if (typeof ctx.services?.emitState === 'function') {
+            if (identitySynced?.agentId) {
+              ctx.services.emitState({
+                stage: 'identity_synced',
+                level: 'info',
+                channel: 'weaver-oa',
+                agentId: identitySynced.agentId,
+                chatId: '',
+                identity: identitySynced,
+                summary: `自动识别平台机器人：${identitySynced.name || identitySynced.agentId}${identitySynced.uid ? ` (${identitySynced.uid})` : ''}`,
+              });
+            }
+            ctx.services.emitState({
+              stage: 'callback_warning',
+              level: 'warning',
+              channel: 'weaver-oa',
+              agentId: botCfg.agentId || '',
+              chatId: '',
+              reason: 'missing_callback_fields',
+              actionHint: 'channels',
+              summary: `已收到 ${String(body.robotName || botCfg.name || botCfg.agentId || 'OA 机器人')} 回调，但报文缺少事件与消息字段（仅收到：${bodyKeys.join(', ')}），请在 OA 后台补齐回调参数映射`,
+            });
+          }
+          ok({ code: 0, msg: 'ok' });
+          return;
+        }
 
         logSanitizedRequest('accepted', req, pathname, {
           agentId: botCfg.agentId || 'default',
