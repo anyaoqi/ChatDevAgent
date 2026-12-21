@@ -642,4 +642,58 @@ describe('App 全路由冒烟测试', () => {
       expect(within(dialog).getByRole('button', { name: /立即下载更新/ })).toBeTruthy();
     });
   });
+
+  it('系统设置中展示「关于」页签，呈现项目名称、Logo、版本并支持检测新版本', async () => {
+    const api = createMockDesktopApi();
+    const checkSpy = vi.fn().mockResolvedValue({
+      ok: true,
+      hasUpdate: false,
+      state: {
+        status: 'up-to-date',
+        currentVersion: '1.1.0',
+        latestVersion: '1.1.0',
+        releaseName: 'v1.1.0',
+        releaseNotes: '',
+        publishedAt: '',
+        releaseUrl: 'https://github.com/anyaoqi/ChatDevAgent/releases',
+        changelogUrl: 'https://github.com/anyaoqi/ChatDevAgent/blob/main/CHANGELOG.md',
+        assetName: '',
+        assetUrl: '',
+        assetSize: 0,
+        checksumsUrl: '',
+        downloadedPath: '',
+        checksumVerified: false,
+        progress: { percent: 0, transferred: 0, total: 0 },
+        ignoredVersion: '',
+        checkedAt: '2026-12-21T10:00:00Z',
+        error: '',
+        isPackaged: true,
+        repo: 'anyaoqi/ChatDevAgent',
+      },
+    });
+    api.checkForUpdates = checkSpy;
+    window.chatDevDesktop = api;
+
+    render(<App />);
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: '系统设置' })).toBeTruthy();
+    });
+    fireEvent.click(screen.getByRole('button', { name: '系统设置' }));
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: '关于应用' })).toBeTruthy();
+    });
+    fireEvent.click(screen.getByRole('button', { name: '关于应用' }));
+
+    await waitFor(() => {
+      expect(screen.getByAltText('ChatBotLink（鹊桥）Logo')).toBeTruthy();
+      expect(screen.getByText('ChatBotLink（鹊桥）')).toBeTruthy();
+      expect(screen.getByRole('button', { name: /检测新版本/ })).toBeTruthy();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /检测新版本/ }));
+    await waitFor(() => {
+      expect(checkSpy).toHaveBeenCalledWith({ manual: true });
+      expect(screen.getByText(/已是最新版本/)).toBeTruthy();
+    });
+  });
 });

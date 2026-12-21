@@ -11,6 +11,7 @@ import {
   ExternalLink,
   FolderOpen,
   History,
+  Info,
   Monitor,
   Sun,
   Moon,
@@ -52,7 +53,7 @@ import {
   ToggleSwitch,
 } from '../components/Controls';
 
-export type SettingsTab = 'appearance' | 'platforms' | 'network' | 'policy' | 'modules' | 'legacy' | 'desktop' | 'data';
+export type SettingsTab = 'appearance' | 'platforms' | 'network' | 'policy' | 'modules' | 'legacy' | 'desktop' | 'data' | 'about';
 
 interface SettingsPageProps {
   tab: SettingsTab;
@@ -63,9 +64,12 @@ interface SettingsPageProps {
   backups: BackupManifest[];
   repoRoot: string;
   appVersion?: string;
+  electronVersion?: string;
+  platform?: string;
   updateState?: AppUpdateState | null;
   onCheckUpdates?: () => void;
   onOpenUpdateModal?: () => void;
+  onOpenReleasePage?: () => void;
   onOpenChangelog?: () => void;
   isPackaged?: boolean;
   discovered?: DiscoveredToolsResult | null;
@@ -149,9 +153,12 @@ export function SettingsPage({
   backups,
   repoRoot,
   appVersion = '',
+  electronVersion = '',
+  platform = '',
   updateState = null,
   onCheckUpdates,
   onOpenUpdateModal,
+  onOpenReleasePage,
   onOpenChangelog,
   isPackaged = false,
   discovered = null,
@@ -804,13 +811,14 @@ export function SettingsPage({
       {/* 左侧按模块清晰分类子导航 */}
       <nav className="subnav">
         {[
-          { id: 'platforms' as const, label: '平台与助手', icon: Radio },
-          { id: 'appearance' as const, label: '外观', icon: Palette },
-          { id: 'network' as const, label: '服务与网络', icon: Network },
-          { id: 'policy' as const, label: '消息与并发', icon: Sliders },
-          { id: 'modules' as const, label: '扩展与任务源', icon: Puzzle },
-          { id: 'desktop' as const, label: '桌面与托盘偏好', icon: Monitor },
-          { id: 'data' as const, label: '数据与迁移', icon: Database },
+          { id: 'platforms' as const, label: '平台助手', icon: Radio },
+          { id: 'appearance' as const, label: '外观主题', icon: Palette },
+          { id: 'network' as const, label: '网络服务', icon: Network },
+          { id: 'policy' as const, label: '消息策略', icon: Sliders },
+          { id: 'modules' as const, label: '扩展模块', icon: Puzzle },
+          { id: 'desktop' as const, label: '桌面托盘', icon: Monitor },
+          { id: 'data' as const, label: '数据迁移', icon: Database },
+          { id: 'about' as const, label: '关于应用', icon: Info },
         ].map((item) => {
           const Icon = item.icon;
           const showRestartDot = Boolean(runtime.pendingRestart && isCoreActive && item.id === activeTab);
@@ -1526,145 +1534,58 @@ export function SettingsPage({
 
         {/* 模块 5：桌面与托盘偏好 */}
         {activeTab === 'desktop' && (
-          <div className="stack">
-            <div className="card">
-              <div className="card-header">
-                <h3 className="card-title"><Monitor size={15} /> 桌面与托盘</h3>
-                <span className="pill ok">更改即时生效</span>
-              </div>
-              <div className="card-body stack-sm">
-                <div className="switch-row">
-                  <div>
-                    <div style={{ fontWeight: 600 }}>关闭主窗口时的行为</div>
-                    <div className="muted" style={{ fontSize: 12 }}>默认最小化到 Windows 系统托盘，后台保留受管核心运行。</div>
-                  </div>
-                  <SegmentedControl
-                    options={[
-                      { value: 'tray', label: '隐藏到托盘' },
-                      { value: 'quit', label: '直接安全退出' },
-                    ]}
-                    value={desktopPrefs.closeBehavior}
-                    onChange={(v) => void handleUpdatePref({ closeBehavior: v })}
-                  />
-                </div>
-
-                <div className="switch-row">
-                  <div>
-                    <div style={{ fontWeight: 600 }}>隐藏到托盘时销毁渲染窗口释放内存</div>
-                    <div className="muted" style={{ fontSize: 12 }}>再次点击托盘时重建窗口并自动拉取全量运行快照。</div>
-                  </div>
-                  <ToggleSwitch
-                    checked={desktopPrefs.destroyWindowOnHide}
-                    onChange={(v) => void handleUpdatePref({ destroyWindowOnHide: v })}
-                  />
-                </div>
-
-                <div className="switch-row">
-                  <div>
-                    <div style={{ fontWeight: 600 }}>打开应用时启动本机服务</div>
-                    <div className="muted" style={{ fontSize: 12 }}>配置缺失或端口占用时仍正常打开窗口并引导修复。</div>
-                  </div>
-                  <ToggleSwitch
-                    checked={desktopPrefs.autoStartCore}
-                    onChange={(v) => void handleUpdatePref({ autoStartCore: v })}
-                  />
-                </div>
-
-                <div className="switch-row">
-                  <div>
-                    <div style={{ fontWeight: 600 }}>登录 Windows 时自动启动 ChatBotLink（鹊桥）</div>
-                    <div className="muted" style={{ fontSize: 12 }}>仅恢复已明确保存的启用状态，不自动放行草稿或未授权连接。</div>
-                  </div>
-                  <ToggleSwitch
-                    checked={desktopPrefs.launchAtLogin}
-                    onChange={(v) => void handleUpdatePref({ launchAtLogin: v })}
-                  />
-                </div>
-              </div>
+          <div className="card">
+            <div className="card-header">
+              <h3 className="card-title"><Monitor size={15} /> 桌面与托盘</h3>
+              <span className="pill ok">更改即时生效</span>
             </div>
-
-            <div className="card">
-              <div className="card-header">
-                <div className="row" style={{ gap: 8 }}>
-                  <h3 className="card-title"><ArrowUp size={15} /> 版本与自动更新</h3>
-                  {appVersion && <span className="pill mono">v{appVersion}</span>}
+            <div className="card-body stack-sm">
+              <div className="switch-row">
+                <div>
+                  <div style={{ fontWeight: 600 }}>关闭主窗口时的行为</div>
+                  <div className="muted" style={{ fontSize: 12 }}>默认最小化到 Windows 系统托盘，后台保留受管核心运行。</div>
                 </div>
-                <div className="row" style={{ gap: 8 }}>
-                  {onOpenChangelog && (
-                    <button type="button" className="btn btn-sm" onClick={onOpenChangelog}>
-                      更新日志 <ExternalLink size={12} />
-                    </button>
-                  )}
-                  {updateState && ['available', 'downloading', 'downloaded'].includes(updateState.status) && onOpenUpdateModal ? (
-                    <button type="button" className="btn btn-primary btn-sm" onClick={onOpenUpdateModal}>
-                      <ArrowUp size={13} />
-                      {updateState.status === 'downloaded'
-                        ? '立即安装更新'
-                        : updateState.status === 'downloading'
-                          ? `下载中 ${updateState.progress.percent}%`
-                          : `查看 v${updateState.latestVersion}`}
-                    </button>
-                  ) : (
-                    <button
-                      type="button"
-                      className="btn btn-sm"
-                      disabled={updateState?.status === 'checking'}
-                      onClick={() => onCheckUpdates?.()}
-                    >
-                      <RefreshCw size={13} className={updateState?.status === 'checking' ? 'conn-test-spin' : ''} />
-                      {updateState?.status === 'checking' ? '检查中...' : '检查更新'}
-                    </button>
-                  )}
-                </div>
+                <SegmentedControl
+                  options={[
+                    { value: 'tray', label: '隐藏到托盘' },
+                    { value: 'quit', label: '直接安全退出' },
+                  ]}
+                  value={desktopPrefs.closeBehavior}
+                  onChange={(v) => void handleUpdatePref({ closeBehavior: v })}
+                />
               </div>
-              <div className="card-body stack-sm">
-                <div className="switch-row">
-                  <div>
-                    <div style={{ fontWeight: 600 }}>自动检查新版本</div>
-                    <div className="muted" style={{ fontSize: 12 }}>
-                      启动应用后静默检测 GitHub Releases 新版本，有可用更新时在右上角显示「更新」提示按钮。
-                    </div>
-                  </div>
-                  <ToggleSwitch
-                    checked={desktopPrefs.autoCheckUpdates !== false}
-                    onChange={(v) => void handleUpdatePref({ autoCheckUpdates: v })}
-                  />
+
+              <div className="switch-row">
+                <div>
+                  <div style={{ fontWeight: 600 }}>隐藏到托盘时销毁渲染窗口释放内存</div>
+                  <div className="muted" style={{ fontSize: 12 }}>再次点击托盘时重建窗口并自动拉取全量运行快照。</div>
                 </div>
+                <ToggleSwitch
+                  checked={desktopPrefs.destroyWindowOnHide}
+                  onChange={(v) => void handleUpdatePref({ destroyWindowOnHide: v })}
+                />
+              </div>
 
-                {updateState?.status === 'up-to-date' && (
-                  <div className="row-between muted" style={{ fontSize: 12.5 }}>
-                    <span className="row" style={{ gap: 6, color: 'var(--ok)' }}>
-                      <CheckCircle2 size={14} /> 当前已是最新版本（v{updateState.currentVersion || appVersion}）
-                    </span>
-                    {updateState.checkedAt && (
-                      <span className="mono" style={{ fontSize: 11.5 }}>
-                        上次检查：{new Date(updateState.checkedAt).toLocaleTimeString('zh-CN', { hour12: false })}
-                      </span>
-                    )}
-                  </div>
-                )}
+              <div className="switch-row">
+                <div>
+                  <div style={{ fontWeight: 600 }}>打开应用时启动本机服务</div>
+                  <div className="muted" style={{ fontSize: 12 }}>配置缺失或端口占用时仍正常打开窗口并引导修复。</div>
+                </div>
+                <ToggleSwitch
+                  checked={desktopPrefs.autoStartCore}
+                  onChange={(v) => void handleUpdatePref({ autoStartCore: v })}
+                />
+              </div>
 
-                {updateState && ['available', 'downloading', 'downloaded'].includes(updateState.status) && (
-                  <div className="alert info" style={{ padding: '10px 12px' }}>
-                    <div className="row-between">
-                      <span>
-                        发现新版本 <strong className="mono">v{updateState.latestVersion}</strong>
-                        {updateState.ignoredVersion === updateState.latestVersion ? '（已忽略提醒）' : ''}
-                      </span>
-                      {onOpenUpdateModal && (
-                        <button type="button" className="btn btn-sm" onClick={onOpenUpdateModal}>
-                          查看详情
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                )}
-
-                {updateState?.status === 'error' && updateState.error && (
-                  <div className="alert danger" style={{ padding: '10px 12px', fontSize: 12.5 }}>
-                    {updateState.error}
-                  </div>
-                )}
+              <div className="switch-row">
+                <div>
+                  <div style={{ fontWeight: 600 }}>登录 Windows 时自动启动 ChatBotLink（鹊桥）</div>
+                  <div className="muted" style={{ fontSize: 12 }}>仅恢复已明确保存的启用状态，不自动放行草稿或未授权连接。</div>
+                </div>
+                <ToggleSwitch
+                  checked={desktopPrefs.launchAtLogin}
+                  onChange={(v) => void handleUpdatePref({ launchAtLogin: v })}
+                />
               </div>
             </div>
           </div>
@@ -2150,6 +2071,171 @@ export function SettingsPage({
             </details>
           </div>
         )}
+
+        {/* 模块 7：关于（项目名称、Logo、版本与自动更新检测） */}
+        {activeTab === 'about' && (() => {
+          const displayVer = appVersion || updateState?.currentVersion || '1.1.0';
+          const hasPendingUpdate = Boolean(
+            updateState && ['available', 'downloading', 'downloaded'].includes(updateState.status),
+          );
+          const platformLabel = platform === 'win32'
+            ? 'Windows'
+            : platform === 'darwin'
+              ? 'macOS'
+              : platform === 'linux'
+                ? 'Linux'
+                : (platform || 'Windows');
+          const repoSlug = updateState?.repo || 'anyaoqi/ChatDevAgent';
+          return (
+            <div className="stack">
+              <div className="card">
+                <div className="card-body stack">
+                  <div className="about-hero">
+                    <div className="about-hero-brand">
+                      <img
+                        className="about-logo"
+                        src={new URL('../../../build/icon.png', import.meta.url).href}
+                        alt="ChatBotLink（鹊桥）Logo"
+                      />
+                      <div className="stack-xs">
+                        <div className="about-title-row">
+                          <h2 className="about-name">鹊桥</h2>
+                          <span className="brand-sub">ChatBotLink</span>
+                          <span className="pill mono">v{displayVer}</span>
+                        </div>
+                        <div className="secondary" style={{ fontSize: 13 }}>
+                          连接聊天平台机器人与本地助手 Bot，在群聊中随时驱动你的本地 AI。
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="about-hero-actions">
+                      {hasPendingUpdate && onOpenUpdateModal ? (
+                        <button type="button" className="btn btn-primary btn-sm" onClick={onOpenUpdateModal}>
+                          <ArrowUp size={14} />
+                          {updateState?.status === 'downloaded'
+                            ? '立即安装更新'
+                            : updateState?.status === 'downloading'
+                              ? `下载中 ${updateState.progress.percent}%`
+                              : `更新至 v${updateState?.latestVersion}`}
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          className="btn btn-primary btn-sm"
+                          disabled={updateState?.status === 'checking'}
+                          onClick={() => onCheckUpdates?.()}
+                        >
+                          <RefreshCw size={14} className={updateState?.status === 'checking' ? 'conn-test-spin' : ''} />
+                          {updateState?.status === 'checking' ? '正在检测...' : '检测新版本'}
+                        </button>
+                      )}
+                      {onOpenChangelog && (
+                        <button type="button" className="btn btn-sm" onClick={onOpenChangelog}>
+                          更新日志 <ExternalLink size={12} />
+                        </button>
+                      )}
+                      {onOpenReleasePage && (
+                        <button type="button" className="btn btn-sm" onClick={onOpenReleasePage}>
+                          GitHub Releases <ExternalLink size={12} />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {updateState?.status === 'up-to-date' && (
+                    <div className="alert ok" style={{ padding: '10px 12px' }}>
+                      <div className="row-between">
+                        <span className="row" style={{ gap: 6 }}>
+                          <CheckCircle2 size={15} /> 当前运行的 ChatBotLink v{displayVer} 已是最新版本
+                        </span>
+                        {updateState.checkedAt && (
+                          <span className="mono muted" style={{ fontSize: 11.5 }}>
+                            检查时间：{new Date(updateState.checkedAt).toLocaleTimeString('zh-CN', { hour12: false })}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  )}
+
+                  {hasPendingUpdate && updateState && (
+                    <div className="alert info" style={{ padding: '10px 12px' }}>
+                      <div className="row-between">
+                        <span>
+                          发现新版本 <strong className="mono">v{updateState.latestVersion}</strong>
+                          {updateState.ignoredVersion === updateState.latestVersion ? '（已忽略右上角提示）' : ''}
+                        </span>
+                        {onOpenUpdateModal && (
+                          <button type="button" className="btn btn-sm" onClick={onOpenUpdateModal}>
+                            查看更新详情
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  )}
+
+                  {updateState?.status === 'error' && updateState.error && (
+                    <div className="alert danger" style={{ padding: '10px 12px', fontSize: 12.5 }}>
+                      <div className="row" style={{ gap: 6 }}>
+                        <AlertTriangle size={14} />
+                        <span>{updateState.error}</span>
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="switch-row" style={{ paddingTop: 4, borderTop: '1px solid var(--border)' }}>
+                    <div>
+                      <div style={{ fontWeight: 600 }}>自动检测新版本</div>
+                      <div className="muted" style={{ fontSize: 12 }}>
+                        启动应用后静默检测 GitHub Releases 新版本，有可用更新时在右上角显示「更新」提示按钮。
+                      </div>
+                    </div>
+                    <ToggleSwitch
+                      ariaLabel="开启自动检测新版本"
+                      checked={desktopPrefs.autoCheckUpdates !== false}
+                      onChange={(v) => void handleUpdatePref({ autoCheckUpdates: v })}
+                    />
+                  </div>
+                </div>
+              </div>
+
+              <div className="card">
+                <div className="card-header">
+                  <h3 className="card-title"><Info size={15} /> 版本与运行环境</h3>
+                  <span className="pill">{isPackaged ? '桌面安装版' : '源码开发模式'}</span>
+                </div>
+                <div className="card-body">
+                  <div className="about-meta-grid">
+                    <div className="about-meta-item">
+                      <span className="muted">项目名称</span>
+                      <strong>ChatBotLink（鹊桥）</strong>
+                    </div>
+                    <div className="about-meta-item">
+                      <span className="muted">当前版本</span>
+                      <span className="mono">v{displayVer}</span>
+                    </div>
+                    <div className="about-meta-item">
+                      <span className="muted">Electron 版本</span>
+                      <span className="mono">{electronVersion ? `v${electronVersion}` : '—'}</span>
+                    </div>
+                    <div className="about-meta-item">
+                      <span className="muted">运行平台</span>
+                      <span>{platformLabel}</span>
+                    </div>
+                    <div className="about-meta-item">
+                      <span className="muted">核心架构</span>
+                      <span>三层插件微内核（channels / core / ai）</span>
+                    </div>
+                    <div className="about-meta-item">
+                      <span className="muted">开源仓库与协议</span>
+                      <span className="mono">{repoSlug} · MIT</span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          );
+        })()}
       </div>
 
       <ConfirmModal

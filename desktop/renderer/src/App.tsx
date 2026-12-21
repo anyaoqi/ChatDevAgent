@@ -8,6 +8,7 @@ import {
   Cpu,
   Ellipsis,
   FolderGit2,
+  Info,
   PanelLeftClose,
   PanelLeftOpen,
   Monitor,
@@ -715,6 +716,7 @@ export function App() {
           <div id="app-menu" ref={(el) => { if (el) el.popover = 'auto'; }} onClick={(e) => e.currentTarget.hidePopover()}>
             <button type="button" onClick={() => handleNavigate('settings', 'desktop')}><Monitor size={15} /> 桌面与托盘</button>
             <button type="button" onClick={() => void handleCheckUpdates(true)}><RefreshCw size={15} /> 检查更新</button>
+            <button type="button" onClick={() => handleNavigate('settings', 'about')}><Info size={15} /> 关于 ChatBotLink</button>
             <button type="button" onClick={() => void window.chatDevDesktop.quitSafely()}><Power size={15} /> 安全退出程序</button>
           </div>
         </div>
@@ -897,9 +899,12 @@ export function App() {
                 backups={backups}
                 repoRoot={bootstrap.homeCtx.repoRoot}
                 appVersion={bootstrap.appVersion}
+                electronVersion={bootstrap.electronVersion}
+                platform={bootstrap.platform}
                 updateState={updateState}
                 onCheckUpdates={() => void handleCheckUpdates(false)}
                 onOpenUpdateModal={() => setUpdateModalOpen(true)}
+                onOpenReleasePage={() => void window.chatDevDesktop.openReleasePage?.()}
                 onOpenChangelog={() => void window.chatDevDesktop.openChangelogPage?.()}
                 isPackaged={Boolean(bootstrap.homeCtx.isPackaged)}
                 discovered={discovered}
