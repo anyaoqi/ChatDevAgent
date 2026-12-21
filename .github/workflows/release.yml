@@ -1,0 +1,109 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: '可选：指定要发布的 Tag（如 v1.1.0）；留空则使用当前 ref'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release-windows:
+    name: Build & Release Windows Installer
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: desktop/package-lock.json
+
+      - name: Resolve release tag & verify version alignment
+        id: meta
+        shell: pwsh
+        run: |
+          $rawTag = "${{ inputs.tag }}"
+          if (-not $rawTag) {
+            $rawTag = "${{ github.ref_name }}"
+          }
+          if ($rawTag -notmatch '^v(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)$') {
+            Write-Error "无效的发布 Tag 格式：$rawTag（期望形如 v1.1.0 或 v1.2.0-beta.1）"
+            exit 1
+          }
+          $tagVersion = $Matches[1]
+          $rootPkg = Get-Content -Raw -Path package.json | ConvertFrom-Json
+          $desktopPkg = Get-Content -Raw -Path desktop/package.json | ConvertFrom-Json
+
+          if ($rootPkg.version -ne $tagVersion) {
+            Write-Error "package.json 版本 ($($rootPkg.version)) 与 Tag ($rawTag) 不一致，请先对齐版本号再打 Tag。"
+            exit 1
+          }
+          if ($desktopPkg.version -ne $tagVersion) {
+            Write-Error "desktop/package.json 版本 ($($desktopPkg.version)) 与 Tag ($rawTag) 不一致，请先对齐版本号再打 Tag。"
+            exit 1
+          }
+
+          $isPrerelease = if ($tagVersion -match '-') { 'true' } else { 'false' }
+          "tag=$rawTag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "version=$tagVersion" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "prerelease=$isPrerelease" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          Write-Host "Resolved release tag=$rawTag version=$tagVersion prerelease=$isPrerelease"
+
+      - name: Install desktop dependencies
+        run: npm --prefix desktop ci
+
+      - name: Build soul prompts
+        run: npm run build:prompts
+
+      - name: Typecheck desktop renderer
+        run: npm run typecheck
+
+      - name: Run desktop UI tests
+        run: npm run test:ui
+
+      - name: Run full test suite
+        run: npm test
+
+      - name: Build & verify Windows NSIS installer
+        run: npm run dist:win
+
+      - name: Extract release notes from CHANGELOG.md
+        shell: pwsh
+        run: |
+          node scripts/extract-changelog.js `
+            --version "${{ steps.meta.outputs.tag }}" `
+            --changelog CHANGELOG.md `
+            --sha256 desktop/release/SHA256SUMS.txt `
+            --output desktop/release/RELEASE_NOTES.md
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: ChatBotLink ${{ steps.meta.outputs.tag }}
+          body_path: desktop/release/RELEASE_NOTES.md
+          draft: false
+          prerelease: ${{ steps.meta.outputs.prerelease == 'true' }}
+          fail_on_unmatched_files: true
+          files: |
+            desktop/release/ChatBotLink-Setup-*-x64.exe
+            desktop/release/ChatBotLink-Setup-*-x64.exe.blockmap
+            desktop/release/SHA256SUMS.txt

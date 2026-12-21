@@ -10,8 +10,8 @@ const REPO_ROOT = path.resolve(__dirname, '..');
 const SKIP_DIRS = new Set(['node_modules', 'archive', 'build-stage', 'release', 'dist', '.git']);
 
 const SCOPE_DIRS = {
-  all: ['core/src', 'channels', 'ai/runners', 'desktop/main'],
-  core: ['core/src', 'channels', 'ai/runners'],
+  all: ['core/src', 'channels', 'ai/runners', 'desktop/main', 'scripts'],
+  core: ['core/src', 'channels', 'ai/runners', 'scripts'],
   desktop: ['desktop/main'],
 };
 

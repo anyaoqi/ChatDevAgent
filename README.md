@@ -1,20 +1,20 @@
 <div align="center">
 
-<img src="docs/assets/logo.svg" alt="ChatDevAgent Logo" width="110" height="110" />
+<img src="docs/assets/logo.svg" alt="ChatBotLink（鹊桥）Logo" width="110" height="110" />
 
-# ChatDevAgent
+# ChatBotLink · 鹊桥
 
-**💬 聊着天，让 AI Agent 帮你把开发闭环跑完**
+**💬 连接聊天平台机器人与本地助手 Bot，在群聊中随时驱动你的本地 AI**
 
-*个人 AI 员工体系 · 多平台聊天桥接 · 自动化研发工作流*
+*多平台聊天桥接 · 任意本地助手接入 · 自动化工作流（原 ChatDevAgent）*
 
-[![Release](https://img.shields.io/badge/Release-v1.0.0-059669?style=flat-square)](#%EF%B8%8F-演进路线图)
+[![Release](https://img.shields.io/badge/Release-v1.1.0-059669?style=flat-square)](CHANGELOG.md)
 [![Node.js](https://img.shields.io/badge/Node.js-20.10%2B-339933?style=flat-square&logo=node.js&logoColor=white)](https://nodejs.org/)
 [![Core](https://img.shields.io/badge/Core-Zero%20Dependencies-0284C7?style=flat-square)](#%EF%B8%8F-系统架构)
 [![Architecture](https://img.shields.io/badge/Architecture-Microkernel%20%2B%20Plugins-121316?style=flat-square)](#%EF%B8%8F-系统架构)
 [![MCP](https://img.shields.io/badge/MCP-Supported-FF5500?style=flat-square)](#%EF%B8%8F-目录结构)
 
-[✨ 核心特性](#-核心特性) · [🏗️ 系统架构](#️-系统架构) · [🚀 快速开始](#-快速开始) · [🔌 插件生态](#-插件生态) · [🗺️ 演进路线图](#️-演进路线图)
+[✨ 核心特性](#-核心特性) · [🏗️ 系统架构](#️-系统架构) · [🚀 快速开始](#-快速开始) · [🔌 插件生态](#-插件生态) · [📝 更新日志](CHANGELOG.md) · [🗺️ 演进路线图](#️-演进路线图)
 
 </div>
 
@@ -22,7 +22,7 @@
 
 ## 📖 项目简介
 
-**ChatDevAgent** 是一套面向个人开发者与小团队的 **聊天驱动型 AI 员工与研发协作体系**。
+**ChatBotLink（鹊桥）** 是一套面向个人开发者与小团队的 **聊天平台机器人 ↔ 本地助手 Bot 桥接体系**，可将泛微 OA、微信、钉钉、企微、飞书机器人连接到本地 OpenBot、Mira、Orca、OpenMausBot 等任意助手，覆盖研发、产品、敏捷与通用个人协作场景。
 
 项目采用清晰的三层插件化架构（**聊天工具插件 `channels/` ↔ 核心微内核 `core/` ↔ 本地 AI 与 Agent 生态 `ai/`**），开箱即用 **泛微 Ecology10 OA + OpenBot / Mira**，并内置微信、钉钉、企业微信、飞书通道与 Orca / OpenMausBot 运行时插件，实现：
 
@@ -72,7 +72,7 @@ flowchart LR
 ## 🗂️ 目录结构
 
 ```text
-ChatDevAgent/
+ChatBotLink/
 ├── channels/                    # 💬 一、聊天工具插件（默认 weaver-oa，其余均已内置按需启用）
 │   ├── weaver-oa/               #    泛微 Ecology10 OA（零依赖，含 parser.test.js 单测）
 │   ├── wechat/                  #    个人微信（iLink 长轮询 + 扫码登录）
@@ -183,6 +183,7 @@ cd desktop && npm install && npm run dist:win
 
 | 文档 | 说明 |
 |---|---|
+| [更新日志 (CHANGELOG.md)](CHANGELOG.md) | 按 Keep a Changelog 规范记录各版本新增特性、变更、修复与安全加固 |
 | [同事快速开始指南](docs/同事快速开始.md) | 面向同事的 Windows 桌面版安装、模板导入、源码迁移、升级回退与诊断包说明 |
 | [平台管理员接入说明](docs/平台管理员接入说明.md) | 泛微 OA、钉钉、飞书、企业微信、微信管理员配置与权限交接指南 |
 | [桌面端建设方案 V2.1](docs/桌面端建设方案.md) | Electron 桌面端工程架构、M1–M5 里程碑与发布检查清单 |
@@ -207,6 +208,6 @@ cd desktop && npm install && npm run dist:win
 
 <div align="center">
 
-Made with `>_` by **[anyaoqi](https://github.com/anyaoqi)** · **ChatDevAgent**
+Made with `>_` by **[anyaoqi](https://github.com/anyaoqi)** · **ChatBotLink（鹊桥）**
 
 </div>

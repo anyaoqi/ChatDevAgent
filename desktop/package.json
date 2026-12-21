@@ -1,9 +1,9 @@
 {
-  "name": "chatdevagent-desktop",
-  "version": "1.0.0",
+  "name": "chatbotlink-desktop",
+  "version": "1.1.0",
   "private": true,
-  "description": "ChatDevAgent Windows 桌面端",
-  "author": "ChatDevAgent Contributors",
+  "description": "ChatBotLink（鹊桥）Windows 桌面端",
+  "author": "ChatBotLink Contributors",
   "license": "MIT",
   "main": "main/index.js",
   "engines": {
@@ -38,7 +38,7 @@
   },
   "build": {
     "appId": "com.chatdevagent.desktop",
-    "productName": "ChatDevAgent",
+    "productName": "ChatBotLink",
     "asar": true,
     "electronLanguages": [
       "zh-CN",
@@ -80,7 +80,7 @@
         }
       ],
       "icon": "build/icon.ico",
-      "artifactName": "ChatDevAgent-Setup-${version}-${arch}.${ext}"
+      "artifactName": "ChatBotLink-Setup-${version}-${arch}.${ext}"
     },
     "nsis": {
       "oneClick": false,
@@ -88,8 +88,8 @@
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
-      "shortcutName": "ChatDevAgent",
-      "uninstallDisplayName": "ChatDevAgent",
+      "shortcutName": "ChatBotLink",
+      "uninstallDisplayName": "ChatBotLink（鹊桥）",
       "deleteAppDataOnUninstall": false
     }
   }
