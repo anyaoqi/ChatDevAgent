@@ -49,10 +49,11 @@ test('tool-discovery: 自动枚举本机网卡 IP、探测 Mira/OpenBot 工具�
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 
-  const repoInfo = await inspectGitRepo(path.resolve(__dirname, '..', '..'));
+  const repoRoot = path.resolve(__dirname, '..', '..');
+  const repoInfo = await inspectGitRepo(repoRoot);
   assert.equal(repoInfo.ok, true);
   assert.equal(repoInfo.isGitRepo, true);
-  assert.equal(repoInfo.repoName, 'chat-dev-agent');
+  assert.equal(repoInfo.repoName, path.basename(repoRoot));
   assert.ok(repoInfo.branches.includes('main'));
 });
 

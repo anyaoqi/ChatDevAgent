@@ -30,8 +30,12 @@ test('M4 channel-manager: 准确探测五平台 SDK 依赖、默认标为未验�
     assert.equal(fsRes.ok, false);
     assert.equal(fsRes.code, 'MISSING_FIELDS');
 
-    // 验证二维码矩阵生成
-    const qr = buildQrMatrix(REPO_ROOT, 'https://weixin.qq.com/x/demo-test-qr');
+    // 验证二维码矩阵生成（源码目录未单独安装通道 SDK 时，复用 build-stage 暂存目录）
+    const stageRoot = path.join(REPO_ROOT, 'desktop', 'build-stage');
+    const qrRoot = fs.existsSync(path.join(REPO_ROOT, 'channels', 'wechat', 'node_modules'))
+      ? REPO_ROOT
+      : stageRoot;
+    const qr = buildQrMatrix(qrRoot, 'https://weixin.qq.com/x/demo-test-qr');
     assert.ok(qr && qr.size >= 21);
     assert.equal(qr.modules.length, qr.size);
     assert.equal(qr.modules[0].length, qr.size);

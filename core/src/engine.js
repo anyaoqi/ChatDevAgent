@@ -172,7 +172,6 @@ function createEngine({ config, storage, groupManager, agentManager, taskRegistr
       drainWaiters.add(waiter);
       const ms = Math.max(0, Number(timeoutMs) || 0);
       const timer = ms > 0 ? setTimeout(() => finish(false), ms) : null;
-      if (timer && typeof timer.unref === 'function') timer.unref();
     });
   }
 

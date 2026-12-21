@@ -79,6 +79,9 @@ jobs:
       - name: Run desktop UI tests
         run: npm run test:ui
 
+      - name: Stage runtime assets for packaging tests
+        run: npm --prefix desktop run build:stage
+
       - name: Run full test suite
         run: npm test
 
