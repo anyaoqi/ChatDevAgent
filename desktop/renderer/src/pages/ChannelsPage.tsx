@@ -1021,6 +1021,11 @@ function RobotEditor({robot,config,discovered,url,close,onConfigUpdated}:
           onChangeWebhookUrl={(v)=>{setWebhook(v);setWebhookDirty(true);setWebhookInherited(false);}}
           onChangeSecurity={setSecurity}
           onChangeSignSecret={(v)=>{setSign(v);setSignDirty(true);setSignInherited(false);}}/>
+        {(webhookDirty || signDirty) && (
+          <div className="alert info" style={{ padding: '8px 12px', fontSize: 12 }}>
+            已修改 Webhook 或签名密钥：保存后将自动重置旧机器人身份，收到下一条消息时自动识别新机器人（无需手动填写机器人 ID）。
+          </div>
+        )}
       </div>
       <div className="modal-footer">
         <span role="alert" style={{color:'var(--danger)', flex: 1}}>{error}</span>

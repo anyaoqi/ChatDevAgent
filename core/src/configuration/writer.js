@@ -778,8 +778,16 @@ function upsertAgentConnection(homeDir, input = {}, { expectedMtimeMs, reason = 
 
   // 泛微 OA 后台不直接展示数字机器人 UID；当用户修改了 Webhook 地址/Token 或安全设置（含签名密钥），
   // 或显式要求重新识别时，自动清空旧 UID 与本地学习缓存，使新机器人可在下次回调时无感自动识别并锁定。
-  const prevSecJson = JSON.stringify(prevChannelCfg.security || null);
-  const nextSecJson = JSON.stringify(nextChannelCfg.security || null);
+  const normalizeOaSec = (sec, hasSignSecret) => ({
+    keywordEnabled: Boolean(sec?.keywordEnabled),
+    keywords: Array.isArray(sec?.keywords) ? sec.keywords.map((s) => String(s || '').trim()).filter(Boolean) : [],
+    ipWhitelistEnabled: Boolean(sec?.ipWhitelistEnabled),
+    ipWhitelist: Array.isArray(sec?.ipWhitelist) ? sec.ipWhitelist.map((s) => String(s || '').trim()).filter(Boolean) : [],
+    signEnabled: sec ? Boolean(sec.signEnabled) : Boolean(hasSignSecret),
+  });
+  const prevSecJson = JSON.stringify(normalizeOaSec(prevChannelCfg.security, Boolean(prevChannelCfg.signSecret)));
+  const nextSecJson = JSON.stringify(normalizeOaSec(nextChannelCfg.security, Boolean(nextChannelCfg.signSecret)));
+  const prevUidStr = String(prevChannelCfg.uid || '').trim();
   const oaWebhookChanged = platform === 'weaver-oa' && (
     (Boolean(nextChannelCfg.webhookToken) && String(nextChannelCfg.webhookToken) !== String(prevChannelCfg.webhookToken || ''))
     || (Boolean(nextChannelCfg.webhookUrl) && String(nextChannelCfg.webhookUrl) !== String(prevChannelCfg.webhookUrl || ''))
@@ -790,12 +798,17 @@ function upsertAgentConnection(homeDir, input = {}, { expectedMtimeMs, reason = 
   );
   const explicitNewUid = input.uid !== undefined
     && String(input.uid || '').trim() !== ''
-    && String(input.uid || '').trim() !== String(prevChannelCfg.uid || '').trim();
+    && String(input.uid || '').trim() !== prevUidStr;
   const shouldResetOaIdentity = platform === 'weaver-oa'
     && !explicitNewUid
     && (Boolean(input.resetRobotIdentity) || oaWebhookChanged || oaSecurityChanged);
   if (shouldResetOaIdentity) {
     delete nextChannelCfg.uid;
+    if (Array.isArray(existing.botIds) && prevUidStr) {
+      const filteredBotIds = existing.botIds.map(String).filter((u) => u && u !== prevUidStr);
+      if (filteredBotIds.length > 0) existing.botIds = filteredBotIds;
+      else delete existing.botIds;
+    }
   }
 
   // 校验同平台唯一 webhookPath 与唯一 UID；

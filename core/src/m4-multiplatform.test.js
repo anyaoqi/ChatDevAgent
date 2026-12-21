@@ -284,8 +284,9 @@ test('OA 回调优先使用独立密钥，单独修改 Webhook 不改变连接�
     const webhookUrl = 'https://example.invalid/robot?token=example-token';
     assert.equal(upsertAgentConnection(dir,{id:'demo',robotOnly:true,webhookUrl,
       enabled:true,localBot:'another',callbackSecret:'changed',webhookPath:'/other'}).ok,true);
+    const { uid: _clearedUid, ...expectedOaBase } = original.oa;
     assert.deepEqual(JSON.parse(fs.readFileSync(file)).agents.demo,
-      {...original,oa:{...original.oa,webhookUrl,webhookToken:'example-token'}});
+      { ...original, oa: { ...expectedOaBase, webhookUrl, webhookToken: 'example-token' } });
     assert.equal(fs.readFileSync(path.join(dir,'groups.json'),'utf8'),'{}');
   } finally { fs.rmSync(dir,{recursive:true,force:true}); }
 });

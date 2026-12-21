@@ -17,22 +17,25 @@ function createOaStore(coreConfig, oaEnv) {
 
   let runtimeMetaStore = {};
   let runtimeMetaMtimeMs = 0;
+  let runtimeMetaSize = -1;
 
   function loadRuntimeMetaIfChanged() {
     try {
       if (!fs.existsSync(runtimeMetaFile)) {
-        if (runtimeMetaMtimeMs !== 0) {
+        if (runtimeMetaMtimeMs !== 0 || runtimeMetaSize !== -1) {
           runtimeMetaStore = {};
           runtimeMetaMtimeMs = 0;
+          runtimeMetaSize = -1;
         }
         return;
       }
       const st = fs.statSync(runtimeMetaFile);
-      if (st.mtimeMs === runtimeMetaMtimeMs) return;
+      if (st.mtimeMs === runtimeMetaMtimeMs && st.size === runtimeMetaSize) return;
       const parsed = JSON.parse(fs.readFileSync(runtimeMetaFile, 'utf8'));
       if (parsed && typeof parsed === 'object') {
         runtimeMetaStore = parsed;
         runtimeMetaMtimeMs = st.mtimeMs;
+        runtimeMetaSize = st.size;
       }
     } catch {
       // 保留当前内存缓存
@@ -55,7 +58,11 @@ function createOaStore(coreConfig, oaEnv) {
   function saveRuntimeMeta() {
     try {
       safeAtomicWriteFile(runtimeMetaFile, JSON.stringify(runtimeMetaStore, null, 2));
-      try { runtimeMetaMtimeMs = fs.statSync(runtimeMetaFile).mtimeMs; } catch { /* ignore */ }
+      try {
+        const st = fs.statSync(runtimeMetaFile);
+        runtimeMetaMtimeMs = st.mtimeMs;
+        runtimeMetaSize = st.size;
+      } catch { /* ignore */ }
     } catch (e) {
       console.error('[ERROR] 写 OA 运行时元数据缓存失败', runtimeMetaFile, e.message);
     }
