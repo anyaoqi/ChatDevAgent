@@ -35,7 +35,7 @@
 - 💬 **第一层 · 聊天工具插件（`channels/`）**：默认内置零依赖 **泛微 Ecology10 OA**（支持多 Agent 独立回调路由、群/私聊识别、人员代答 `delegates`、原生气泡引用 `sendGroupMsg` 与图片/文件自动下载）；已内置 **微信（iLink 扫码轮询）、钉钉（Stream）、企业微信（WebSocket）、飞书（WebSocket）** 通道插件，按需安装依赖或扫码即可启用。
 - ⚡ **第二层 · 核心微内核（`core/`）**：纯 Node.js 零外部依赖内核，承载 `Agent × 群` 并发隔离队列、会话复用与按需上下文历史、声明式多 Agent 能力开关（`context` / `reply` / `extensions`）、托管 Git Worktree 防冲突与定时自动 GC、命名仓库锁、本机 MCP API（`/local/*`），以及可插拔任务源（`adev`）与扩展（`product-workflow`、`autofix-patrol`）。
 - 🤖 **第三层 · 本地 AI 与 Agent 生态（`ai/`）**：内置 **4 大本地 AI 运行时插件**（`openbot` 默认、`mira` 含持久化后台任务恢复与编号多选卡片映射、`orca`、`openmausbot`）；集中管理跨工具复用的 **3 类标准角色 SOUL（开发 / 产品 / 敏捷）+ 共享红线**、静态记忆沉淀与 AI 客户端原生插件包（5 个 Skills + 2 个 Agents + 零依赖 `weaver-mcp.js`）。
-- 🖥️ **Windows 桌面端（`desktop/`）**：基于 Electron + React + TypeScript 构建，提供可视化连接管理向导、桥接拓扑视图、明暗主题切换、托管核心起停与托盘常驻、源码迁移及脱敏诊断包导出。
+- 🖥️ **Windows 桌面端（`desktop/`）**：基于 Electron + React + TypeScript 构建，提供可视化连接管理向导、桥接拓扑视图、缺陷巡检排期管理、明暗主题切换、应用内自动检查/下载更新、托管核心启停与托盘常驻、源码迁移及脱敏诊断包导出。
 - 🪶 **本地优先、轻量运维**：支持 `.env` + `.env.local` 局部覆盖、配置热重载、Windows 一键前后台启停脚本、统一运维 CLI（`core/cli.js`）及统一 `npm test` 自动化测试入口。
 
 ---
@@ -99,13 +99,46 @@ ChatBotLink/
 
 ## 🚀 快速开始
 
-### 1️⃣ 环境准备
+### 🖥️ 方式一：Windows 桌面端安装上手（推荐）
+
+面向日常使用与团队快速部署，无需手写配置文件，5 分钟即可跑通闭环（完整图文说明见 [同事快速开始指南](docs/同事快速开始.md)）：
+
+1. **确认前置环境**
+   - Windows 10 / 11（64 位），无需管理员权限即可用户级安装。
+   - 本机已安装 **Node.js `>= 20.10`** 与 **Git**（桌面端自动复用本机环境）。
+   - 已安装并登录至少一个本地 AI 客户端（如 **Mira** 或 **OpenBot**），且已创建对应助手 / Bot。
+
+2. **下载并安装**
+   - 前往 [GitHub Releases](https://github.com/anyaoqi/ChatDevAgent/releases) 下载最新安装包 `ChatBotLink-Setup-<version>-x64.exe`（可选对照同页 `SHA256SUMS.txt` 校验文件完整性）。
+   - 双击安装程序完成安装（默认安装至 `%LOCALAPPDATA%\Programs\ChatBotLink`，个人配置与运行数据存放于 `%LOCALAPPDATA%\ChatDevAgent`，覆盖升级与卸载均默认保留数据）。
+
+3. **首次初始化（三选一）**
+   - **新建第一条连接**（全新用户推荐）：按 4 步连接向导完成「选平台并填写凭证（泛微 OA / 微信扫码 / 钉钉 / 飞书 / 企微）➔ 选择本地 AI 工具与具体 Bot ➔ 绑定群聊与触发白名单 ➔ 在原群 `@机器人` 实测入站与回推」。
+   - **导入团队模板**（同团队新同事推荐）：导入老同事导出的脱敏 `chatbotlink-team-template.json`，自动恢复角色连接骨架与项目结构，补齐线上凭证与本地仓库路径即可启用。
+   - **从旧版源码迁入**（老用户升级）：在「系统设置 → 数据与迁移」选择既有源码目录，只读预览后一键迁移至统一 `config/` 目录（不修改原源码目录）。
+
+4. **同步 AI 资产与后台常驻**
+   - 在左侧 **「本地助手」** 一键同步客户端 Skills、释放外置 MCP 入口并复制精简角色提示词。
+   - 关闭主窗口默认最小化到 Windows 系统托盘常驻运行；可在 **「系统设置 → 桌面与托盘偏好」** 开启开机自启动。
+
+5. **应用内自动更新**
+   - 桌面端启动后会静默检查 GitHub Releases 新版本，发现新版本时右上角将自动显示 **`↑ 更新`** 提示按钮。
+   - 点击即可查看版本变更日志、应用内下载安装包并自动进行 SHA-256 完整性校验；点击「立即安装并重启」会先安全排空后台任务并备份配置，再拉起新版安装包完成覆盖升级。
+   - 也可随时在 **「系统设置 → 桌面与托盘偏好」** 或右上角 `⋯` 菜单中手动点击「检查更新」。
+
+---
+
+### ⌨️ 方式二：源码运行与开发者构建
+
+适合二次开发、自定义插件或无桌面环境的纯命令行部署：
+
+#### 1️⃣ 环境准备
 
 - **Node.js** `>= 20.10`（内置 `fetch` 与 `node --test --test-concurrency=1`，支持原生加载配置）
 - **Git**（用于托管 Worktree 隔离与分支合并）
 - 任一可用 AI Agent 后端（如 OpenBot / Mira / Orca / OpenMausBot）
 
-### 2️⃣ 配置环境变量与映射
+#### 2️⃣ 配置环境变量与映射
 
 从 `core/config/example/` 复制配置模板到 `core/config/`，按需填写非敏感运行配置（`app.json`）、敏感凭证（`secrets.env`）、多 Agent 绑定（`agents.json`）与群项目映射（`groups.json`），支持 `local.env` 本机覆盖与配置热重载：
 
@@ -119,31 +152,39 @@ cp example/agents.example.json agents.json
 
 > 💡 如果之前已在 `core/` 或桌面端数据目录使用旧版平铺文件（`.env` / `agents.json` / `groups.json`），运行 `node core/cli.js config migrate --dry-run` 预览拆分计划，确认后执行 `node core/cli.js config migrate` 即可自动备份并迁移到 `config/`（桌面端「系统设置 → 数据与迁移」也支持一键整理）。默认通道为 `weaver-oa`，默认 AI 运行时为 `openbot`，可随时切换为 `mira` / `orca` / `openmausbot` 或在 `config/agents.json` 中按 Agent 混用，详细参数见 [docs/Agent后端切换说明.md](docs/Agent后端切换说明.md)。
 
-### 3️⃣ 启动核心服务
+#### 3️⃣ 启动服务或桌面端开发模式
 
-**方式一：Windows 一键脚本（推荐）**
+**方式 A：从源码启动桌面端**
+
+```bash
+npm --prefix desktop ci
+npm run build:renderer
+npm --prefix desktop start
+```
+
+**方式 B：仅启动核心服务（Windows 一键脚本）**
 
 - 🟢 双击 `core/start.bat`：前台启动，实时查看日志（`Ctrl+C` 或关闭窗口停止）
 - 🌙 双击 `core/start-bg.bat`：后台静默常驻运行（日志自动写入 `core/logs/`）
 - 🛑 双击 `core/stop.bat`：一键停止后台服务
 
-**方式二：命令行启动**
+**方式 C：命令行直接启动核心**
 
 ```bash
 node core/index.js
 ```
 
-### 4️⃣ 编译三角色提示词 & 安装客户端插件
+#### 4️⃣ 编译三角色提示词 & 安装客户端插件
 
 ```bash
 # 一键生成 ai/souls/dist/ 下开发 / 产品 / 敏捷 3 类角色的精简版与完整合并版提示词（共 6 份）
-node ai/souls/build-prompts.js
+npm run build:prompts
 
 # 安装 AI 客户端插件包（同步 Skills 到 ~/.agents/skills 等目录并生成本机 MCP 配置）
 cd ai/plugin && install.bat
 ```
 
-### 5️⃣ 常用管理 CLI 与单元测试
+#### 5️⃣ 常用管理 CLI、测试与桌面端打包
 
 ```bash
 # 查看插件与服务运行状态 / 安装通道依赖 / 微信扫码登录
@@ -157,12 +198,14 @@ node core/cli.js req list
 node core/cli.js wt check --task <id>
 node core/cli.js gc [--apply]
 
-# 运行全量单元测试（core / channels / ai / desktop）与桌面端类型检查
+# 运行全量单元测试（core / channels / ai / desktop）、UI 测试与桌面端类型检查
 npm test
+npm run test:ui
 npm run typecheck
 
-# 构建与校验 Windows 桌面端安装包（输出至 desktop/release/，已预装多平台通道 SDK 并执行脱敏解包校验）
-cd desktop && npm install && npm run dist:win
+# 本地构建并脱敏校验 Windows 桌面端 NSIS 安装包（输出至 desktop/release/，含 SHA256SUMS.txt）
+npm --prefix desktop ci
+npm run dist:win
 ```
 
 ---
