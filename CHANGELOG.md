@@ -10,6 +10,24 @@
 
 ---
 
+## [1.1.1] - 2026-12-21
+
+### 新增 (Added)
+
+- **系统设置「关于应用」页面**：新增独立「关于应用」子页面（同时在标题栏 `⋯` 菜单补充快捷入口），展示项目 Logo、名称（鹊桥 · ChatBotLink）、当前版本、Electron 与系统运行环境信息，以及「检测新版本」、自动检测更新开关、「更新日志」与「GitHub Releases」快捷操作。
+- **桌面端安装上手文档**：在 `README.md` 补充 Windows 桌面端下载安装、3 种初始化方式、AI 资产同步、托盘常驻与应用内自动更新上手指引。
+
+### 变更 (Changed)
+
+- **系统设置子菜单命名对齐**：将系统设置左侧 8 项子菜单统一调整为工整的 4 字名称（平台助手 / 外观主题 / 网络服务 / 消息策略 / 扩展模块 / 桌面托盘 / 数据迁移 / 关于应用），并将原桌面托盘页的版本卡片整合进「关于应用」页避免重复。
+
+### 修复 (Fixed)
+
+- 修复 `core/src/engine.js` 中 `waitForDrain()` 超时定时器提前 `unref()` 导致调用方等待排空时事件循环意外退出的边界问题。
+- 修复干净 CI 环境下目录名断言与通道 SDK 暂存依赖测试问题，确保 Windows CI 与 Tag 发版流水线稳定通过。
+
+---
+
 ## [1.1.0] - 2026-12-21
 
 ### 新增 (Added)
@@ -61,6 +79,7 @@
 
 ---
 
-[Unreleased]: https://github.com/anyaoqi/ChatDevAgent/compare/v1.1.0...HEAD
+[Unreleased]: https://github.com/anyaoqi/ChatDevAgent/compare/v1.1.1...HEAD
+[1.1.1]: https://github.com/anyaoqi/ChatDevAgent/compare/v1.1.0...v1.1.1
 [1.1.0]: https://github.com/anyaoqi/ChatDevAgent/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/anyaoqi/ChatDevAgent/releases/tag/v1.0.0

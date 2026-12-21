@@ -8,7 +8,7 @@
 
 *多平台聊天桥接 · 任意本地助手接入 · 自动化工作流（原 ChatDevAgent）*
 
-[![Release](https://img.shields.io/badge/Release-v1.1.0-059669?style=flat-square)](CHANGELOG.md)
+[![Release](https://img.shields.io/badge/Release-v1.1.1-059669?style=flat-square)](CHANGELOG.md)
 [![Node.js](https://img.shields.io/badge/Node.js-20.10%2B-339933?style=flat-square&logo=node.js&logoColor=white)](https://nodejs.org/)
 [![Core](https://img.shields.io/badge/Core-Zero%20Dependencies-0284C7?style=flat-square)](#%EF%B8%8F-系统架构)
 [![Architecture](https://img.shields.io/badge/Architecture-Microkernel%20%2B%20Plugins-121316?style=flat-square)](#%EF%B8%8F-系统架构)
