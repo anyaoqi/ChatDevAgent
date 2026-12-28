@@ -8,7 +8,7 @@
 
 *多平台聊天桥接 · 任意本地助手接入 · 自动化工作流（原 ChatDevAgent）*
 
-[![Release](https://img.shields.io/badge/Release-v1.1.1-059669?style=flat-square)](CHANGELOG.md)
+[![Release](https://img.shields.io/badge/Release-v1.2.0-059669?style=flat-square)](CHANGELOG.md)
 [![Node.js](https://img.shields.io/badge/Node.js-20.10%2B-339933?style=flat-square&logo=node.js&logoColor=white)](https://nodejs.org/)
 [![Core](https://img.shields.io/badge/Core-Zero%20Dependencies-0284C7?style=flat-square)](#%EF%B8%8F-系统架构)
 [![Architecture](https://img.shields.io/badge/Architecture-Microkernel%20%2B%20Plugins-121316?style=flat-square)](#%EF%B8%8F-系统架构)
@@ -35,7 +35,7 @@
 - 💬 **第一层 · 聊天工具插件（`channels/`）**：默认内置零依赖 **泛微 Ecology10 OA**（支持多 Agent 独立回调路由、群/私聊识别、人员代答 `delegates`、原生气泡引用 `sendGroupMsg` 与图片/文件自动下载）；已内置 **微信（iLink 扫码轮询）、钉钉（Stream）、企业微信（WebSocket）、飞书（WebSocket）** 通道插件，按需安装依赖或扫码即可启用。
 - ⚡ **第二层 · 核心微内核（`core/`）**：纯 Node.js 零外部依赖内核，承载 `Agent × 群` 并发隔离队列、会话复用与按需上下文历史、声明式多 Agent 能力开关（`context` / `reply` / `extensions`）、托管 Git Worktree 防冲突与定时自动 GC、命名仓库锁、本机 MCP API（`/local/*`），以及可插拔任务源（`adev`）与扩展（`product-workflow`、`autofix-patrol`）。
 - 🤖 **第三层 · 本地 AI 与 Agent 生态（`ai/`）**：内置 **4 大本地 AI 运行时插件**（`openbot` 默认、`mira` 含持久化后台任务恢复与编号多选卡片映射、`orca`、`openmausbot`）；集中管理跨工具复用的 **3 类标准角色 SOUL（开发 / 产品 / 敏捷）+ 共享红线**、静态记忆沉淀与 AI 客户端原生插件包（5 个 Skills + 2 个 Agents + 零依赖 `weaver-mcp.js`）。
-- 🖥️ **Windows 桌面端（`desktop/`）**：基于 Electron + React + TypeScript 构建，提供可视化连接管理向导、桥接拓扑视图、缺陷巡检排期管理、明暗主题切换、应用内自动检查/下载更新、托管核心启停与托盘常驻、源码迁移及脱敏诊断包导出。
+- 🖥️ **Windows 桌面端（`desktop/`）**：基于 Electron + React + TypeScript 构建，提供三步连接管理向导、桥接拓扑视图、缺陷巡检排期管理、明暗主题切换、应用内自动检查/下载更新、托管核心启停与托盘常驻及泛微 OA 身份自动重识别。
 - 🪶 **本地优先、轻量运维**：支持 `.env` + `.env.local` 局部覆盖、配置热重载、Windows 一键前后台启停脚本、统一运维 CLI（`core/cli.js`）及统一 `npm test` 自动化测试入口。
 
 ---
@@ -112,19 +112,18 @@ ChatBotLink/
    - 前往 [GitHub Releases](https://github.com/anyaoqi/ChatDevAgent/releases) 下载最新安装包 `ChatBotLink-Setup-<version>-x64.exe`（可选对照同页 `SHA256SUMS.txt` 校验文件完整性）。
    - 双击安装程序完成安装（默认安装至 `%LOCALAPPDATA%\Programs\ChatBotLink`，个人配置与运行数据存放于 `%LOCALAPPDATA%\ChatDevAgent`，覆盖升级与卸载均默认保留数据）。
 
-3. **首次初始化（三选一）**
-   - **新建第一条连接**（全新用户推荐）：按 4 步连接向导完成「选平台并填写凭证（泛微 OA / 微信扫码 / 钉钉 / 飞书 / 企微）➔ 选择本地 AI 工具与具体 Bot ➔ 绑定群聊与触发白名单 ➔ 在原群 `@机器人` 实测入站与回推」。
-   - **导入团队模板**（同团队新同事推荐）：导入老同事导出的脱敏 `chatbotlink-team-template.json`，自动恢复角色连接骨架与项目结构，补齐线上凭证与本地仓库路径即可启用。
-   - **从旧版源码迁入**（老用户升级）：在「系统设置 → 数据与迁移」选择既有源码目录，只读预览后一键迁移至统一 `config/` 目录（不修改原源码目录）。
+3. **首次初始化（二选一）**
+   - **新建第一条连接**（全新用户推荐）：按 3 步连接向导完成「回调配置 ➔ 填写凭据（泛微 OA / 微信扫码 / 钉钉 / 飞书 / 企微）➔ 选择本地 AI 工具与具体 Bot」，随后在「群聊配置」设置触发白名单并在原群 `@机器人` 实测入站与回推。
+   - **从旧版源码迁入**（老用户升级）：在终端运行 `node core/cli.js config migrate --dry-run` 预览拆分计划，确认后执行 `node core/cli.js config migrate`，即可将既有源码目录配置迁移至统一 `config/` 目录（不修改原源码目录）。
 
 4. **同步 AI 资产与后台常驻**
-   - 在左侧 **「本地助手」** 一键同步客户端 Skills、释放外置 MCP 入口并复制精简角色提示词。
-   - 关闭主窗口默认最小化到 Windows 系统托盘常驻运行；可在 **「系统设置 → 桌面与托盘偏好」** 开启开机自启动。
+   - 运行 `ai/plugin/scripts/install.ps1` 等安装脚本同步客户端 Skills、释放外置 MCP 入口并复制精简角色提示词。
+   - 关闭主窗口默认最小化到 Windows 系统托盘常驻运行；可在 **「系统设置 → 通用设置」** 开启开机自启动。
 
 5. **应用内自动更新**
    - 桌面端启动后会静默检查 GitHub Releases 新版本，发现新版本时右上角将自动显示 **`↑ 更新`** 提示按钮。
    - 点击即可查看版本变更日志、应用内下载安装包并自动进行 SHA-256 完整性校验；点击「立即安装并重启」会先安全排空后台任务并备份配置，再拉起新版安装包完成覆盖升级。
-   - 也可随时在 **「系统设置 → 桌面与托盘偏好」** 或右上角 `⋯` 菜单中手动点击「检查更新」。
+   - 也可随时在 **「系统设置 → 通用设置」** 或右上角 `⋯` 菜单中手动点击「检查更新」。
 
 ---
 
@@ -150,7 +149,7 @@ cp example/groups.example.json groups.json
 cp example/agents.example.json agents.json
 ```
 
-> 💡 如果之前已在 `core/` 或桌面端数据目录使用旧版平铺文件（`.env` / `agents.json` / `groups.json`），运行 `node core/cli.js config migrate --dry-run` 预览拆分计划，确认后执行 `node core/cli.js config migrate` 即可自动备份并迁移到 `config/`（桌面端「系统设置 → 数据与迁移」也支持一键整理）。默认通道为 `weaver-oa`，默认 AI 运行时为 `openbot`，可随时切换为 `mira` / `orca` / `openmausbot` 或在 `config/agents.json` 中按 Agent 混用，详细参数见 [docs/Agent后端切换说明.md](docs/Agent后端切换说明.md)。
+> 💡 如果之前已在 `core/` 或桌面端数据目录使用旧版平铺文件（`.env` / `agents.json` / `groups.json`），运行 `node core/cli.js config migrate --dry-run` 预览拆分计划，确认后执行 `node core/cli.js config migrate` 即可自动备份并迁移到 `config/`。默认通道为 `weaver-oa`，默认 AI 运行时为 `openbot`，可随时切换为 `mira` / `orca` / `openmausbot` 或在 `config/agents.json` 中按 Agent 混用，详细参数见 [docs/Agent后端切换说明.md](docs/Agent后端切换说明.md)。
 
 #### 3️⃣ 启动服务或桌面端开发模式
 
