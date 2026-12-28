@@ -146,6 +146,14 @@ function createAgentManager(config) {
     const ch = String(channel || '').trim();
     const chScoped = ch ? all.filter((a) => Boolean(a.channels && a.channels[ch])) : all;
     const pool = ch ? chScoped : all;
+    const activePool = pool.filter((a) => a.enabled !== false && !a.draft);
+    const pickMatch = (matches, conflictMsg) => {
+      if (matches.length <= 1) return { hit: matches[0] || null };
+      const activeMatches = matches.filter((m) => m.enabled !== false && !m.draft);
+      if (activeMatches.length === 1) return { hit: activeMatches[0] };
+      if (activeMatches.length > 1) return { error: conflictMsg(activeMatches) };
+      return { error: conflictMsg(matches) };
+    };
 
     let hit = null;
     if (agentId) {
@@ -166,14 +174,12 @@ function createAgentManager(config) {
         if (chCfg && chCfg.uid) return String(chCfg.uid) === uidStr;
         return a.botIds.includes(uidStr);
       });
-      if (matches.length > 1) {
-        return {
-          ok: false,
-          reason: `平台 ${ch || '*'} 存在多个绑定同一机器人 ID (${uidStr}) 的连接：[${matches.map((m) => m.id).join(', ')}]，已拒绝处理`,
-          agent: null,
-        };
-      }
-      hit = matches[0] || null;
+      const picked = pickMatch(
+        matches,
+        (list) => `平台 ${ch || '*'} 存在多个绑定同一机器人 ID (${uidStr}) 的连接：[${list.map((m) => m.id).join(', ')}]，已拒绝处理`,
+      );
+      if (picked.error) return { ok: false, reason: picked.error, agent: null };
+      hit = picked.hit;
     }
 
     if (!hit && botName) {
@@ -183,22 +189,23 @@ function createAgentManager(config) {
         if (chCfg && chCfg.name) return String(chCfg.name) === nameStr;
         return a.botNames.includes(nameStr);
       });
-      if (matches.length > 1) {
-        return {
-          ok: false,
-          reason: `平台 ${ch || '*'} 存在同名机器人「${nameStr}」（连接：[${matches.map((m) => m.id).join(', ')}]），请配置唯一稳定 ID 区分`,
-          agent: null,
-        };
-      }
-      hit = matches[0] || null;
+      const picked = pickMatch(
+        matches,
+        (list) => `平台 ${ch || '*'} 存在同名机器人「${nameStr}」（连接：[${list.map((m) => m.id).join(', ')}]），请配置唯一稳定 ID 区分`,
+      );
+      if (picked.error) return { ok: false, reason: picked.error, agent: null };
+      hit = picked.hit;
     }
 
-    // 同平台仅注册了 1 条连接且未显式写 uid 时，允许该平台的单账号连接直接命中（绝不跨平台命中其他平台连接）
-    if (!hit && ch && pool.length === 1) {
-      const only = pool[0];
-      const chCfg = only.channels?.[ch];
-      if (!chCfg?.uid || !botId) {
-        hit = only;
+    // 同平台仅存在 1 条启用连接（或仅有 1 条连接）且未显式写 uid 时，允许该平台的单账号连接直接命中（绝不跨平台命中其他平台连接）
+    if (!hit && ch) {
+      const candidatePool = activePool.length === 1 ? activePool : (pool.length === 1 ? pool : []);
+      if (candidatePool.length === 1) {
+        const only = candidatePool[0];
+        const chCfg = only.channels?.[ch];
+        if (!chCfg?.uid || !botId) {
+          hit = only;
+        }
       }
     }
     // 历史兼容：无 channel 信息且仅 1 个未绑定 uid 的全局 Agent

@@ -470,12 +470,21 @@ function readConfiguration(homeDir, options = {}) {
       }
       if (b.uid) {
         const key = `${cid}:${b.uid}`;
-        if (uidOwners.has(key)) {
-          const msg = `线上机器人 UID ${b.uid}（${cid}）被「${uidOwners.get(key)}」与「${id}」重复绑定。`;
-          connIssues.push(msg);
-          issues.push({ level: 'error', code: 'DUPLICATE_ROBOT_UID', scope: 'connection', target: id, message: msg, hint: '每个线上机器人只能固定绑定一条连接。' });
+        const prevOwner = uidOwners.get(key);
+        const curEnabled = raw.enabled !== false;
+        const curTool = localTarget.tool;
+        if (prevOwner) {
+          const crossToolInactive = prevOwner.tool !== curTool && (!prevOwner.enabled || !curEnabled);
+          if (!crossToolInactive) {
+            const msg = `线上机器人 UID ${b.uid}（${cid}）被「${prevOwner.id}」与「${id}」重复绑定。`;
+            connIssues.push(msg);
+            issues.push({ level: 'error', code: 'DUPLICATE_ROBOT_UID', scope: 'connection', target: id, message: msg, hint: '每个线上机器人只能固定绑定一条连接。' });
+          }
+          if (curEnabled && !prevOwner.enabled) {
+            uidOwners.set(key, { id, tool: curTool, enabled: curEnabled });
+          }
         } else {
-          uidOwners.set(key, id);
+          uidOwners.set(key, { id, tool: curTool, enabled: curEnabled });
         }
       }
     }

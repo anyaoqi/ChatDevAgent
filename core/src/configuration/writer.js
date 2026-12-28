@@ -6,6 +6,7 @@ const {
   isSecretConfigKey,
   applyEnvUpdatesToAppConfig,
 } = require('./schema');
+const { loadEffectiveEnvMap } = require('./loader');
 
 const VALID_ENV_KEY_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const VALID_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}$/;
@@ -813,12 +814,16 @@ function upsertAgentConnection(homeDir, input = {}, { expectedMtimeMs, reason = 
 
   // 校验同平台唯一 webhookPath 与唯一 UID；
   // 同时落实 §7.2 约束：非 OA 平台（dingtalk / feishu / wecom / wechat）首版仅接入一套账号，阻止第二条连接覆盖或冲突。
+  // 当另一条连接属于不同本地助手工具且已停用（例如从 Mira 切换到 OpenBot 后自动失效的旧连接），允许为新工具新建独立连接。
   const singleInstancePlatforms = new Set(['dingtalk', 'feishu', 'wecom', 'wechat']);
+  const incomingTool = String(input.localTool || existing.overrides?.agentBackend || existing.agentBackend || '').trim();
   for (const [otherId, otherRaw] of Object.entries(agents)) {
     if (otherId === id || !otherRaw || typeof otherRaw !== 'object') continue;
     const otherCh = otherRaw.channels?.[platform] || (platform === 'weaver-oa' ? otherRaw.oa : null);
     if (!otherCh || typeof otherCh !== 'object') continue;
-    if (singleInstancePlatforms.has(platform)) {
+    const otherTool = String(otherRaw.overrides?.agentBackend || otherRaw.agentBackend || '').trim();
+    const isInactiveOtherTool = otherRaw.enabled === false && Boolean(incomingTool) && Boolean(otherTool) && otherTool !== incomingTool;
+    if (singleInstancePlatforms.has(platform) && !isInactiveOtherTool) {
       return {
         ok: false,
         code: 'SINGLE_PLATFORM_INSTANCE_LIMIT',
@@ -832,7 +837,7 @@ function upsertAgentConnection(homeDir, input = {}, { expectedMtimeMs, reason = 
         error: `回调路径 ${nextChannelCfg.webhookPath} 已被连接「${otherId}」占用，请使用唯一路径。`,
       };
     }
-    if (nextChannelCfg.uid && otherCh.uid && String(otherCh.uid).trim() === nextChannelCfg.uid) {
+    if (!isInactiveOtherTool && nextChannelCfg.uid && otherCh.uid && String(otherCh.uid).trim() === nextChannelCfg.uid) {
       return {
         ok: false,
         code: 'DUPLICATE_ROBOT_UID',
@@ -1022,6 +1027,19 @@ function setAgentConnectionEnabled(homeDir, id, enabled, { draft = false, expect
   if (root.agents[cleanId].draft && (enabled || !draft)) {
     return { ok: false, code: 'DRAFT_CONNECTION', error: '请先完成草稿中的机器人与助手绑定。' };
   }
+  if (enabled) {
+    const targetRaw = root.agents[cleanId];
+    const connTool = String(targetRaw?.overrides?.agentBackend || targetRaw?.agentBackend || '').trim();
+    const { env: effectiveEnv } = loadEffectiveEnvMap(homeDir, { includeDefaults: true });
+    const activeBackend = String(effectiveEnv.AGENT_BACKEND || '').trim();
+    if (connTool && activeBackend && connTool !== activeBackend) {
+      return {
+        ok: false,
+        code: 'BACKEND_MISMATCH',
+        error: `该连接绑定的是「${connTool}」，与当前本地助手工具（${activeBackend}）不一致。请先编辑连接重新选择本地助手，或切回「${connTool}」后再启用。`,
+      };
+    }
+  }
   const next = { ...root.agents[cleanId], enabled: Boolean(enabled) };
   if (!draft) delete next.draft;
   else next.draft = true;
@@ -1030,6 +1048,45 @@ function setAgentConnectionEnabled(homeDir, id, enabled, { draft = false, expect
   const backup = createBackupSnapshot(homeDir, [filePath], `connection-${enabled ? 'enable' : 'disable'}:${cleanId}`);
   atomicWriteFile(filePath, JSON.stringify(root, null, 2) + '\n');
   return { ok: true, id: cleanId, enabled: Boolean(enabled), backupId: backup ? backup.id : null };
+}
+
+/**
+ * 切换全局本地助手工具（AGENT_BACKEND）时，自动停用所有不属于目标工具的已启用连接，
+ * 避免跨工具残留启用状态；各连接原有配置保留，切回原工具后可直接重新启用。
+ */
+function disableConnectionsNotMatchingBackend(homeDir, targetBackend, { reason = 'switch-backend' } = {}) {
+  const cleanTarget = String(targetBackend || '').trim();
+  if (!cleanTarget) return { ok: true, disabledIds: [], backupId: null };
+  const filePath = resolveActiveConfigPaths(homeDir).active.agentsFile;
+  if (!fs.existsSync(filePath)) return { ok: true, disabledIds: [], backupId: null };
+
+  const loaded = readJsonObjectOrEmpty(filePath, { agents: {} });
+  if (!loaded.ok) return { ok: false, code: 'INVALID_JSON', error: loaded.error };
+  const rawAgents = loaded.data.agents && typeof loaded.data.agents === 'object' ? loaded.data.agents : {};
+
+  const nextAgents = { ...rawAgents };
+  const disabledIds = [];
+  for (const [id, raw] of Object.entries(rawAgents)) {
+    if (!raw || typeof raw !== 'object') continue;
+    if (raw.enabled === false) continue;
+    const connTool = String(raw.overrides?.agentBackend || raw.agentBackend || '').trim();
+    if (connTool && connTool !== cleanTarget) {
+      nextAgents[id] = { ...raw, enabled: false };
+      disabledIds.push(id);
+    }
+  }
+
+  if (disabledIds.length === 0) {
+    return { ok: true, disabledIds: [], backupId: null };
+  }
+
+  const backup = createBackupSnapshot(homeDir, [filePath], reason);
+  atomicWriteFile(filePath, JSON.stringify({ ...loaded.data, agents: nextAgents }, null, 2) + '\n');
+  return {
+    ok: true,
+    disabledIds,
+    backupId: backup ? backup.id : null,
+  };
 }
 
 function deleteAgentConnection(homeDir, id, { expectedMtimeMs } = {}) {
@@ -1573,6 +1630,7 @@ module.exports = {
   unbindAgentConnection,
   clearAgentSessionsOnDisk,
   setAgentConnectionEnabled,
+  disableConnectionsNotMatchingBackend,
   deleteAgentConnection,
   upsertGroupConfig,
   deleteGroupConfig,

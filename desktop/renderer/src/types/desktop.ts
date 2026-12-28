@@ -1,4 +1,4 @@
-export type NavRoute = 'overview' | 'connections' | 'channels' | 'agents' | 'groups' | 'projects' | 'patrol' | 'settings';
+export type NavRoute = 'overview' | 'connections' | 'groups' | 'patrol' | 'settings';
 
 export type SupervisorStatus =
   | 'unconfigured'
@@ -963,6 +963,7 @@ export interface ChatDevDesktopApi {
     ok: boolean;
     code?: string;
     error?: string;
+    disabledConnections?: string[];
     config?: ConfigurationSnapshot;
     backups?: BackupManifest[];
     runtimeState?: SupervisorState;
@@ -1069,6 +1070,7 @@ export interface ChatDevDesktopApi {
   listSoulPrompts: () => Promise<{ ok: boolean; prompts: SoulPromptRole[] }>;
   rebuildSoulPrompts: () => Promise<{ ok: boolean; output?: string; prompts?: SoulPromptRole[]; error?: string }>;
   copyOaSecret: (id?: string) => Promise<boolean>;
+  copyText?: (text: string) => Promise<boolean>;
   upsertConnection: (payload: { connection: Record<string, unknown>; expectedMtimeMs?: number | null; reason?: string; restartIfNeeded?: boolean }) => Promise<ConfigMutationResponse>;
   rebindConnection: (payload: { id: string; localTool: string; localBot: string; miraMode?: string; miraChatRoom?: string; miraChatAs?: string; expectedMtimeMs?: number | null }) => Promise<ConfigMutationResponse>;
   unbindConnection: (payload: { id: string; expectedMtimeMs?: number | null }) => Promise<ConfigMutationResponse>;

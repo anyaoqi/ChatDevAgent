@@ -69,6 +69,7 @@ contextBridge.exposeInMainWorld('chatDevDesktop', Object.freeze({
   rebuildSoulPrompts: () => ipcRenderer.invoke('assets.rebuildSouls'),
 
   copyOaSecret: (id) => ipcRenderer.invoke('oa.copySecret', { id }),
+  copyText: (text) => ipcRenderer.invoke('system.copyText', { text }),
   upsertConnection: (payload) => ipcRenderer.invoke('connections.upsert', payload || {}),
   rebindConnection: (payload) => ipcRenderer.invoke('connections.rebind', payload || {}),
   unbindConnection: (payload) => ipcRenderer.invoke('connections.unbind', payload || {}),

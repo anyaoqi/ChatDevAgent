@@ -24,6 +24,7 @@ const {
   unbindAgentConnection,
   clearAgentSessionsOnDisk,
   setAgentConnectionEnabled,
+  disableConnectionsNotMatchingBackend,
   deleteAgentConnection,
   upsertGroupConfig,
   deleteGroupConfig,
@@ -276,6 +277,9 @@ function createIpcHandlers({
     const expectedMtimeMs = payload.expectedMtimeMs;
     const expectedMtimes = payload.expectedMtimes && typeof payload.expectedMtimes === 'object' ? payload.expectedMtimes : null;
     const restartNow = Boolean(payload.restartNow);
+    const prevBackend = Object.prototype.hasOwnProperty.call(updates, 'AGENT_BACKEND')
+      ? readConfiguration(homeCtx.homeDir, { includePreviews: false }).system.agentBackend
+      : '';
 
     const writeRes = updateSettings(homeCtx.homeDir, {
       target,
@@ -286,6 +290,19 @@ function createIpcHandlers({
     });
     if (!writeRes.ok) {
       return writeRes;
+    }
+
+    let disabledConnections = [];
+    const nextBackend = Object.prototype.hasOwnProperty.call(updates, 'AGENT_BACKEND')
+      ? String(updates.AGENT_BACKEND || '').trim()
+      : '';
+    if (nextBackend && nextBackend !== prevBackend) {
+      const disableRes = disableConnectionsNotMatchingBackend(homeCtx.homeDir, nextBackend, {
+        reason: `switch-backend:${prevBackend || 'default'}->${nextBackend}`,
+      });
+      if (disableRes.ok && Array.isArray(disableRes.disabledIds)) {
+        disabledConnections = disableRes.disabledIds;
+      }
     }
 
     const nextConfig = readConfiguration(homeCtx.homeDir);
@@ -304,6 +321,7 @@ function createIpcHandlers({
     return {
       ok: true,
       writeResult: writeRes,
+      disabledConnections,
       config: nextConfig,
       backups: listBackups(homeCtx.homeDir),
       runtimeState: supervisor.getState(),
@@ -830,6 +848,13 @@ function createIpcHandlers({
       }
     }, 60000);
     if (typeof clipboardClearTimer.unref === 'function') clipboardClearTimer.unref();
+    return true;
+  });
+
+  handle('system.copyText', ({ text } = {}) => {
+    const value = typeof text === 'string' ? text : '';
+    if (!value || value.length > 1024 * 1024) return false;
+    clipboard.writeText(value);
     return true;
   });
 

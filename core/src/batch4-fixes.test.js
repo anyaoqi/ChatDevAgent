@@ -614,3 +614,75 @@ test('upsertAgentConnection: 修改 OA Webhook 或签名密钥时自动清空旧
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('切换本地助手工具时自动停用旧工具连接、禁止跨工具启用，且切回原工具后可直接重新启用', () => {
+  const dir = makeTmpDir('chatdev-switch-backend-');
+  try {
+    const {
+      updateSettings,
+      upsertAgentConnection,
+      setAgentConnectionEnabled,
+      disableConnectionsNotMatchingBackend,
+      readConfiguration,
+      buildHomePaths,
+    } = require('./configuration');
+
+    // 1. 初始工具为 Mira，创建并启用钉钉连接 dt-mira
+    assert.equal(updateSettings(dir, { target: 'auto', updates: { AGENT_BACKEND: 'mira', CHANNELS: 'dingtalk' } }).ok, true);
+    assert.equal(upsertAgentConnection(dir, {
+      id: 'dt-mira',
+      name: '钉钉Mira助手',
+      platform: 'dingtalk',
+      uid: 'dt_robot_shared',
+      localTool: 'mira',
+      localBot: 'mira-dev',
+      enabled: true,
+    }).ok, true);
+
+    // 2. 切换全局工具为 OpenBot，并自动停用原 Mira 连接
+    assert.equal(updateSettings(dir, { target: 'auto', updates: { AGENT_BACKEND: 'openbot' } }).ok, true);
+    const disableRes = disableConnectionsNotMatchingBackend(dir, 'openbot', { reason: 'switch-backend:mira->openbot' });
+    assert.equal(disableRes.ok, true);
+    assert.deepEqual(disableRes.disabledIds, ['dt-mira']);
+
+    const snapAfterSwitch = readConfiguration(dir, { includePreviews: false });
+    assert.equal(snapAfterSwitch.connections.find((c) => c.id === 'dt-mira').enabled, false);
+
+    // 3. 当前为 OpenBot 时，禁止直接启用仍绑定 Mira 的旧连接
+    const mismatchEnable = setAgentConnectionEnabled(dir, 'dt-mira', true);
+    assert.equal(mismatchEnable.ok, false);
+    assert.equal(mismatchEnable.code, 'BACKEND_MISMATCH');
+
+    // 4. 允许在 OpenBot 下新建同平台独立连接，且路由优先命中已启用的 OpenBot 连接
+    const openbotConn = upsertAgentConnection(dir, {
+      id: 'dt-openbot',
+      name: '钉钉OpenBot助手',
+      platform: 'dingtalk',
+      uid: 'dt_robot_shared',
+      localTool: 'openbot',
+      localBot: 'ob-dev',
+      enabled: true,
+    });
+    assert.equal(openbotConn.ok, true);
+
+    const agentMgr = createAgentManager({ agentsConfigFile: buildHomePaths(dir).agentsFile });
+    const resolved = agentMgr.resolveAgent({ channel: 'dingtalk', botId: 'dt_robot_shared' });
+    assert.equal(resolved.ok, true);
+    assert.equal(resolved.agent.id, 'dt-openbot');
+
+    // 5. 切回 Mira 时自动停用 OpenBot 连接，原先配置的 Mira 连接可直接重新启用
+    assert.equal(updateSettings(dir, { target: 'auto', updates: { AGENT_BACKEND: 'mira' } }).ok, true);
+    const disableOpenbot = disableConnectionsNotMatchingBackend(dir, 'mira', { reason: 'switch-backend:openbot->mira' });
+    assert.deepEqual(disableOpenbot.disabledIds, ['dt-openbot']);
+
+    const reEnableMira = setAgentConnectionEnabled(dir, 'dt-mira', true);
+    assert.equal(reEnableMira.ok, true);
+    assert.equal(reEnableMira.enabled, true);
+
+    const resolvedBack = agentMgr.resolveAgent({ channel: 'dingtalk', botId: 'dt_robot_shared' });
+    assert.equal(resolvedBack.ok, true);
+    assert.equal(resolvedBack.agent.id, 'dt-mira');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

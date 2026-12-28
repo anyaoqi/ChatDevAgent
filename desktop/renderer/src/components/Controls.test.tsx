@@ -147,7 +147,24 @@ describe('ConfirmModal', () => {
 });
 
 describe('CopyButton', () => {
-  it('复制成功后切换状态并在卸载时清理定时器', async () => {
+  it('优先调用 Electron 主进程 copyText 复制，主进程不可用时降级到 navigator.clipboard 并在卸载时清理定时器', async () => {
+    const copyText = vi.fn().mockResolvedValue(true);
+    const prevDesktop = window.chatDevDesktop;
+    window.chatDevDesktop = { ...(prevDesktop || {}), copyText } as typeof window.chatDevDesktop;
+
+    try {
+      const { unmount } = render(<CopyButton text="https://example.com/ipc-hook" label="复制 URL" />);
+      fireEvent.click(screen.getByRole('button', { name: '复制 URL' }));
+
+      await waitFor(() => {
+        expect(copyText).toHaveBeenCalledWith('https://example.com/ipc-hook');
+        expect(screen.getByRole('button').textContent).toContain('已复制');
+      });
+      unmount();
+    } finally {
+      window.chatDevDesktop = prevDesktop;
+    }
+
     const writeText = vi.fn().mockResolvedValue(undefined);
     Object.defineProperty(navigator, 'clipboard', {
       value: { writeText },
