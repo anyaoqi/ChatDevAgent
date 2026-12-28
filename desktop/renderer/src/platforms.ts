@@ -30,7 +30,11 @@ export function activeView(config: ConfigurationSnapshot): ConfigurationSnapshot
   return {
     ...config, connections,
     groups: config.groups.filter(g => enabled.has(g.channel)),
-    issues: config.issues.filter(i => i.scope !== 'connection' || connections.some(c => c.id === i.target)),
+    issues: config.issues.filter(i => (
+      i.scope !== 'project'
+      && i.code !== 'UNKNOWN_PROJECT_REF'
+      && (i.scope !== 'connection' || connections.some(c => c.id === i.target))
+    )),
   };
 }
 

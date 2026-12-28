@@ -4,11 +4,10 @@ import {
   ChevronRight,
   ChevronsUpDown,
   Cpu,
-  FolderGit2,
   Link2,
-  Lock,
   Pause,
   Radio,
+  RefreshCw,
   Users,
 } from 'lucide-react';
 import type {
@@ -35,6 +34,8 @@ export interface BridgeTopologyProps {
   issueWarningsCount: number;
   missingPlatform: boolean;
   showIssues: boolean;
+  busyAction?: string;
+  onRefresh?: () => void;
   onToggleIssues: () => void;
   onNavigate: (route: NavRoute, subTab?: string) => void;
   onOpenWizard: (conn?: ConnectionView | null) => void;
@@ -87,6 +88,8 @@ export function BridgeTopology({
   issueWarningsCount,
   missingPlatform,
   showIssues,
+  busyAction = '',
+  onRefresh,
   onToggleIssues,
   onNavigate,
   onOpenWizard,
@@ -114,7 +117,6 @@ export function BridgeTopology({
   const external = runtime.status === 'port_conflict' && runtime.portOwner?.isChatDevAgent;
   const runningCount = snap?.queue?.runningCount ?? 0;
   const pendingCount = snap?.queue?.pendingCount ?? 0;
-  const locksCount = snap?.locks?.length ?? 0;
   const bgWatchCount = snap?.backgroundWatches?.length ?? 0;
   const enabledChannels = useMemo(() => config.channels.filter((ch) => ch.enabled), [config.channels]);
   const activeBackendId = config.system.agentBackend;
@@ -487,9 +489,6 @@ export function BridgeTopology({
               <button type="button" className="pipeline-chip-link" onClick={() => onNavigate('groups')}>
                 <Users size={12} /> 群聊 <strong>{config.groups.length}</strong>
               </button>
-              <button type="button" className="pipeline-chip-link" onClick={() => onNavigate('projects')}>
-                <FolderGit2 size={12} /> 项目 <strong>{config.projects.length}</strong>
-              </button>
             </div>
           </div>
           <div className="topo-subtitle">{subtitleText}</div>
@@ -507,6 +506,17 @@ export function BridgeTopology({
             </button>
           )}
           <span className="mono">同步于 {formatTime(runtime.updatedAt)}</span>
+          {onRefresh && runtime.status !== 'port_conflict' && (
+            <button
+              type="button"
+              className="btn btn-xs"
+              disabled={Boolean(busyAction)}
+              onClick={onRefresh}
+              title="刷新运行状态"
+            >
+              <RefreshCw size={12} /> 刷新
+            </button>
+          )}
           <button
             type="button"
             className="btn btn-xs topo-toggle-btn"
@@ -637,7 +647,7 @@ export function BridgeTopology({
                         onMouseLeave={() => setHoveredConnId((prev) => (prev === conn.id ? null : prev))}
                         onFocus={() => setHoveredConnId(conn.id)}
                         onBlur={() => setHoveredConnId((prev) => (prev === conn.id ? null : prev))}
-                        onClick={() => onNavigate('channels', conn.primaryChannel)}
+                        onClick={() => onOpenWizard(conn)}
                       >
                         <div className="topo-robot-top">
                           <span className={`topo-dot ${dotTone}${isActive ? ' filled' : ''}`} />
@@ -668,13 +678,13 @@ export function BridgeTopology({
                   <button
                     type="button"
                     className={`topo-hub-pill ${hubStatusTone}`}
-                    onClick={() => onNavigate('settings', 'network')}
-                    title="查看服务与网络配置"
+                    onClick={() => onNavigate('settings', 'platforms')}
+                    title="查看平台与助手设置"
                   >
                     <span>{hubStatusLabel}</span>
                     <ChevronRight size={12} />
                   </button>
-                  <div className="topo-hub-stats" title={snap?.locks?.[0] ? `持有锁：${snap.locks[0].name}` : undefined}>
+                  <div className="topo-hub-stats">
                     <div>
                       <strong className={`mono${runningCount > 0 ? ' signal' : ''}`}>{runningCount}</strong>
                       <span>处理</span>
@@ -682,10 +692,6 @@ export function BridgeTopology({
                     <div>
                       <strong className="mono">{pendingCount}</strong>
                       <span>排队</span>
-                    </div>
-                    <div>
-                      <strong className="mono">{locksCount}</strong>
-                      <span>{locksCount > 0 ? <Lock size={9} style={{ verticalAlign: -1 }} /> : null}锁</span>
                     </div>
                     <div>
                       <strong className="mono">{bgWatchCount}</strong>
@@ -774,7 +780,7 @@ export function BridgeTopology({
                         onMouseLeave={() => setHoveredAssistantKey((prev) => (prev === item.key ? null : prev))}
                         onFocus={() => setHoveredAssistantKey(item.key)}
                         onBlur={() => setHoveredAssistantKey((prev) => (prev === item.key ? null : prev))}
-                        onClick={() => onNavigate('agents')}
+                        onClick={() => (item.bindings.length === 1 ? onOpenWizard(item.bindings[0]) : onNavigate('connections'))}
                       >
                         <div className="topo-robot-top">
                           <span className={`topo-dot ${dotTone}${isActive ? ' filled' : ''}`} />

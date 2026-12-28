@@ -295,6 +295,7 @@ function createMockDesktopApi(): ChatDevDesktopApi {
     listSoulPrompts: vi.fn().mockResolvedValue({ ok: true, prompts: [] }),
     rebuildSoulPrompts: vi.fn().mockResolvedValue({ ok: true, prompts: [] }),
     copyOaSecret: vi.fn().mockResolvedValue(true),
+    copyText: vi.fn().mockResolvedValue(true),
     upsertConnection: vi.fn().mockResolvedValue({ ok: true, config, backups: [], runtimeState }),
     rebindConnection: vi.fn().mockResolvedValue({ ok: true, config, backups: [], runtimeState }),
     unbindConnection: vi.fn().mockResolvedValue({ ok: true, config, backups: [], runtimeState }),
@@ -367,7 +368,7 @@ describe('App 全路由冒烟测试', () => {
     cleanup();
   });
 
-  it('无控制台报错遍历 7 个页面并支持向导弹窗打开/Esc 关闭', async () => {
+  it('无控制台报错遍历 4 个主页面（已去掉项目管理、平台机器人与本地助手）并支持向导弹窗打开/Esc 关闭', async () => {
     const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
     const windowErrors: unknown[] = [];
     const onWinErr = (e: ErrorEvent) => windowErrors.push(e.error || e.message);
@@ -376,17 +377,19 @@ describe('App 全路由冒烟测试', () => {
     try {
       render(<App />);
       await waitFor(() => {
-        expect(screen.getByRole('button', { name: /总览/ })).toBeTruthy();
+        expect(screen.getByRole('button', { name: '运行总览' })).toBeTruthy();
       });
+
+      // 已去掉项目管理、平台机器人与本地助手入口
+      expect(screen.queryByRole('button', { name: /项目管理/ })).toBeNull();
+      expect(screen.queryByRole('button', { name: /^平台机器人$/ })).toBeNull();
+      expect(screen.queryByRole('button', { name: /^本地助手$/ })).toBeNull();
 
       const navLabels = [
         '连接管理',
-        '平台机器人',
-        '本地助手',
         '群聊配置',
-        '项目管理',
         '系统设置',
-        '总览',
+        '运行总览',
       ];
       for (const label of navLabels) {
         const navBtn = screen.getByRole('button', { name: new RegExp(label) });
@@ -395,13 +398,23 @@ describe('App 全路由冒烟测试', () => {
           expect(screen.queryByText(/页面渲染遇到意外错误/)).toBeNull();
           expect(document.querySelector('main')).toBeTruthy();
         });
+        if (label === '群聊配置') {
+          expect(screen.queryByText('关联项目')).toBeNull();
+        }
       }
 
-      // 在总览页点击「编辑连接」打开连接向导弹窗并断言 dialog + Esc 关闭
-      fireEvent.click(screen.getByRole('button', { name: /编辑连接/ }));
+      // 首页已去掉冗余「连接与服务」表；点击拓扑中的机器人节点打开编辑连接向导并验证复制 URL 与 Esc 关闭
+      expect(screen.queryByText('连接与服务')).toBeNull();
+      fireEvent.click(screen.getByRole('button', { name: /开发机器人/ }));
       await waitFor(() => {
         expect(screen.getByRole('dialog')).toBeTruthy();
         expect(document.querySelector('.modal-backdrop')).toBeTruthy();
+      });
+
+      const dialog = screen.getByRole('dialog');
+      fireEvent.click(within(dialog).getByRole('button', { name: '复制 URL' }));
+      await waitFor(() => {
+        expect(window.chatDevDesktop.copyText).toHaveBeenCalledWith('http://127.0.0.1:17173/webhook/weaver-oa/dev-bot');
       });
 
       fireEvent.keyDown(window, { key: 'Escape' });
@@ -417,7 +430,7 @@ describe('App 全路由冒烟测试', () => {
     }
   });
 
-  it('新建连接第 3 步不展示未启用前的测试连接按钮，自动填入平台机器人名称且支持在本地助手页断开连接', async () => {
+  it('新建连接遵循 3 步流程（回调配置 → 填写凭据 → 选择本地助手），自动填入名称且支持快捷释放被占助手', async () => {
     const api = window.chatDevDesktop;
     vi.mocked(api.discoverTools).mockResolvedValue({
       discoveredAt: Date.now(),
@@ -450,16 +463,10 @@ describe('App 全路由冒烟测试', () => {
 
     render(<App />);
     await waitFor(() => {
-      expect(screen.getByRole('button', { name: /本地助手/ })).toBeTruthy();
+      expect(screen.getByRole('button', { name: /连接管理/ })).toBeTruthy();
     });
 
-    // 1. 本地助手页已绑定助手卡片直接展示「断开连接」按钮
-    fireEvent.click(screen.getByRole('button', { name: /本地助手/ }));
-    await waitFor(() => {
-      expect(screen.getByRole('button', { name: /断开连接/ })).toBeTruthy();
-    });
-
-    // 2. 前往连接管理新建连接，走到第 3 步
+    // 前往连接管理新建连接：Step 1 回调配置 -> Step 2 填写凭据 -> Step 3 选择本地助手
     fireEvent.click(screen.getByRole('button', { name: /连接管理/ }));
     await waitFor(() => {
       expect(screen.getByRole('button', { name: /新建连接/ })).toBeTruthy();
@@ -469,22 +476,31 @@ describe('App 全路由冒烟测试', () => {
       expect(screen.getByRole('dialog')).toBeTruthy();
     });
 
-    fireEvent.click(screen.getByRole('button', { name: /下一步/ }));
-    await waitFor(() => {
-      expect(screen.getByText('测试空闲助手')).toBeTruthy();
-    });
-    // 已被占用的助手旁有快捷释放按钮
-    expect(screen.getByRole('button', { name: /断开「开发机器人」并释放此助手/ })).toBeTruthy();
-
-    fireEvent.click(screen.getByText('测试空闲助手'));
-    fireEvent.click(screen.getByRole('button', { name: /下一步/ }));
-
-    // 3. 第 3 步应自动获取平台机器人名称且向导弹窗内无「测试连接」按钮
     const wizardDialog = screen.getByRole('dialog');
+    expect(within(wizardDialog).getByRole('tab', { name: /回调配置/ })).toBeTruthy();
+    expect(within(wizardDialog).getByRole('tab', { name: /填写凭据/ })).toBeTruthy();
+    expect(within(wizardDialog).getByRole('tab', { name: /选择本地助手/ })).toBeTruthy();
+    expect(within(wizardDialog).getByText('外部回调 URL')).toBeTruthy();
+    expect(within(wizardDialog).getByText('外部回调 Secret')).toBeTruthy();
+
+    // Step 1 -> Step 2 填写凭据
+    fireEvent.click(within(wizardDialog).getByRole('button', { name: /下一步：填写凭据/ }));
     await waitFor(() => {
       const input = within(wizardDialog).getByDisplayValue('OA自动识别机器人') as HTMLInputElement;
       expect(input.value).toBe('OA自动识别机器人');
+      expect(within(wizardDialog).getByText('OA地址')).toBeTruthy();
+      expect(within(wizardDialog).getByText('Corpid')).toBeTruthy();
     });
+
+    // Step 2 -> Step 3 选择本地助手
+    fireEvent.click(within(wizardDialog).getByRole('button', { name: /下一步：选择本地助手/ }));
+    await waitFor(() => {
+      expect(within(wizardDialog).getByText('测试空闲助手')).toBeTruthy();
+    });
+    // 已被占用的助手旁有快捷释放按钮
+    expect(within(wizardDialog).getByRole('button', { name: /断开「开发机器人」并释放此助手/ })).toBeTruthy();
+
+    fireEvent.click(within(wizardDialog).getByText('测试空闲助手'));
     expect(within(wizardDialog).queryByRole('button', { name: /测试连接/ })).toBeNull();
     expect(within(wizardDialog).getByRole('button', { name: /启用连接/ })).toBeTruthy();
   });
@@ -557,7 +573,7 @@ describe('App 全路由冒烟测试', () => {
     });
   });
 
-  it('安全换绑弹窗仅展示当前已选本地工具（配置 Mira 时不出现 OpenBot）并显示助手中文名称', async () => {
+  it('编辑连接第 3 步仅展示当前已选本地工具（配置 Mira 时不出现 OpenBot）并显示助手中文名称，且更多操作中无重复换绑项', async () => {
     const api = createMockDesktopApi();
     vi.mocked(api.discoverTools).mockResolvedValue({
       discoveredAt: Date.now(),
@@ -590,10 +606,13 @@ describe('App 全路由冒烟测试', () => {
       expect(within(screen.getByRole('table')).getByRole('button', { name: '更多操作' })).toBeTruthy();
     });
     fireEvent.click(within(screen.getByRole('table')).getByRole('button', { name: '更多操作' }));
-    fireEvent.click(screen.getByRole('menuitem', { name: /安全换绑助手/ }));
+    expect(screen.queryByRole('menuitem', { name: /安全换绑助手/ })).toBeNull();
+
+    fireEvent.click(within(screen.getByRole('table')).getByRole('button', { name: '编辑' }));
+    const dialog = await screen.findByRole('dialog');
+    fireEvent.click(within(dialog).getByRole('tab', { name: /选择本地助手/ }));
 
     await waitFor(() => {
-      const dialog = screen.getByRole('dialog');
       expect(within(dialog).getByText('Mira')).toBeTruthy();
       expect(within(dialog).queryByText('OpenBot')).toBeNull();
       expect(within(dialog).getByText('开发助手-启明')).toBeTruthy();
@@ -720,13 +739,152 @@ describe('App 全路由冒烟测试', () => {
     const dialog = screen.getByRole('dialog');
     expect(within(dialog).queryByLabelText('OA 机器人 UID')).toBeNull();
 
-    const webhookInput = within(dialog).getByPlaceholderText(/已保存原 Token，留空保持不变/);
+    // 切换到第 2 步「填写凭据」修改 Webhook
+    fireEvent.click(within(dialog).getByRole('button', { name: /下一步：填写凭据/ }));
+
+    const webhookInput = await within(dialog).findByPlaceholderText(/已保存原 Token，留空保持不变/);
     fireEvent.change(webhookInput, {
       target: { value: 'https://oa.example.com/webhook/send?token=new_robot_token_9999' },
     });
 
     await waitFor(() => {
       expect(within(dialog).getByText(/保存后将自动重置旧机器人身份/)).toBeTruthy();
+    });
+  });
+
+  it('从 Mira 切换到 OpenBot 后，原 Mira 连接显示为已失效且编辑时第 3 步展示 OpenBot 助手而非 Mira 助手', async () => {
+    const api = createMockDesktopApi();
+    const boot = await api.getBootstrap();
+    // 系统已切换为 OpenBot，原有 Mira 连接已自动失效停用
+    boot.config.system.agentBackend = 'openbot';
+    boot.config.connections[0].enabled = false;
+    vi.mocked(api.getBootstrap).mockResolvedValue(boot);
+    vi.mocked(api.discoverTools).mockResolvedValue({
+      discoveredAt: Date.now(),
+      networkInterfaces: [{ name: 'eth0', address: '127.0.0.1', isLan: true, isVirtual: false, priority: 1, label: '本地' }],
+      publicTunnels: [],
+      tools: {
+        mira: {
+          id: 'mira',
+          name: 'Mira',
+          installed: true,
+          running: true,
+          cliPath: '',
+          statusText: '运行中',
+          bots: [{ id: 'dev-agent', name: 'Mira旧助手', boundTo: [] }],
+        },
+        openbot: {
+          id: 'openbot',
+          name: 'OpenBot',
+          installed: true,
+          running: true,
+          cliPath: '',
+          statusText: '运行中',
+          bots: [{ id: 'ob-dev', name: 'OpenBot新助手', boundTo: [] }],
+        },
+      },
+    });
+    window.chatDevDesktop = api;
+
+    render(<App />);
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /连接管理/ })).toBeTruthy();
+    });
+    fireEvent.click(screen.getByRole('button', { name: /连接管理/ }));
+
+    // OpenBot 尚未配置连接 → 显示新建提示；原 Mira 连接在失效区且标为「已失效」
+    await waitFor(() => {
+      expect(screen.getByText(/当前本地助手工具（OpenBot）还没有连接配置/)).toBeTruthy();
+      expect(screen.getByText('已失效')).toBeTruthy();
+    });
+
+    // 点击失效连接的「编辑」并切到第 3 步「选择本地助手」
+    fireEvent.click(within(screen.getByRole('table')).getByRole('button', { name: '编辑' }));
+    const dialog = await screen.findByRole('dialog');
+    fireEvent.click(within(dialog).getByRole('tab', { name: /选择本地助手/ }));
+
+    await waitFor(() => {
+      expect(within(dialog).getByText('OpenBot新助手')).toBeTruthy();
+      expect(within(dialog).queryByText('Mira旧助手')).toBeNull();
+    });
+  });
+
+  it('系统设置不展示网络服务、消息策略和数据迁移，群聊指定成员支持输入下拉选择且仅显示名称', async () => {
+    const api = createMockDesktopApi();
+    vi.mocked(api.getLiveGroups).mockResolvedValue({
+      ok: true,
+      live: true,
+      groups: [
+        {
+          channel: 'weaver-oa',
+          chatId: 'g1',
+          key: 'weaver-oa:g1',
+          name: '测试群',
+          projects: [],
+          agents: ['dev-bot'],
+          messageCount: 3,
+          lastMessageAt: null,
+          hasRobotToken: true,
+          members: [
+            { uid: '10001', name: '张三' },
+            { uid: '10002', name: '李四' },
+          ],
+        },
+      ],
+    });
+    window.chatDevDesktop = api;
+
+    render(<App />);
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: '系统设置' })).toBeTruthy();
+    });
+
+    // 1. 系统设置已整合平台助手与桌面托盘为「通用设置」，并移除网络服务、消息策略、数据迁移
+    fireEvent.click(screen.getByRole('button', { name: '系统设置' }));
+    await waitFor(() => {
+      const main = document.querySelector('main') as HTMLElement;
+      expect(within(main).getByRole('button', { name: '通用设置' })).toBeTruthy();
+      expect(within(main).getByText('桌面与托盘')).toBeTruthy();
+    });
+    const settingsMain = document.querySelector('main') as HTMLElement;
+    expect(within(settingsMain).queryByRole('button', { name: '平台助手' })).toBeNull();
+    expect(within(settingsMain).queryByRole('button', { name: '桌面托盘' })).toBeNull();
+    expect(within(settingsMain).queryByRole('button', { name: '网络服务' })).toBeNull();
+    expect(within(settingsMain).queryByRole('button', { name: '消息策略' })).toBeNull();
+    expect(within(settingsMain).queryByRole('button', { name: '数据迁移' })).toBeNull();
+
+    // 2. 群聊配置 → 编辑群 → 仅指定成员：输入下拉框仅显示名称、不显示 ID，支持选择和自定义输入
+    fireEvent.click(screen.getByRole('button', { name: /群聊配置/ }));
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: '编辑' })).toBeTruthy();
+    });
+    fireEvent.click(screen.getByRole('button', { name: '编辑' }));
+
+    const dialog = await screen.findByRole('dialog');
+    fireEvent.click(within(dialog).getByRole('button', { name: '仅指定成员' }));
+
+    const combobox = within(dialog).getByRole('combobox', { name: '指定允许触发的群成员' });
+    fireEvent.focus(combobox);
+
+    const listbox = await within(dialog).findByRole('listbox', { name: '群成员列表' });
+    const zhangOption = within(listbox).getByRole('option', { name: '张三' });
+    expect(zhangOption.textContent).toBe('张三');
+    expect(listbox.textContent).not.toContain('10001');
+    expect(listbox.textContent).not.toContain('10002');
+
+    // 选择「张三」并手动输入「王五」回车添加
+    fireEvent.click(zhangOption);
+    fireEvent.change(combobox, { target: { value: '王五' } });
+    fireEvent.keyDown(combobox, { key: 'Enter' });
+
+    fireEvent.click(within(dialog).getByRole('button', { name: /保存群配置/ }));
+    await waitFor(() => {
+      expect(api.upsertGroup).toHaveBeenCalledWith(expect.objectContaining({
+        group: expect.objectContaining({
+          directPermissionMode: 'allowlist',
+          allowedUsers: ['10001', '王五'],
+        }),
+      }));
     });
   });
 });

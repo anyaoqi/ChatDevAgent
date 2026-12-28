@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  Check,
+  ChevronDown,
   Pencil,
   Plus,
   RotateCcw,
@@ -16,50 +18,326 @@ import type {
   GroupMemberInfo,
   GroupView,
   LiveGroupInfo,
-  NavRoute,
   SupervisorState,
 } from '../types/desktop';
 import { platforms, PLATFORM_LABELS } from '../platforms';
 import { ActionMenu, IconButton, ChipToggle, Modal, SegmentedControl } from '../components/Controls';
 
-function parseUidList(raw: string): string[] {
-  return raw.split(/[,，]/).map((s) => s.trim()).filter(Boolean);
+function MemberMultiCombobox({
+  members,
+  selected,
+  onChange,
+  ariaLabel = '指定允许触发的群成员',
+}: {
+  members: GroupMemberInfo[];
+  selected: string[];
+  onChange: (next: string[]) => void;
+  ariaLabel?: string;
+}) {
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState('');
+  const wrapRef = useRef<HTMLDivElement>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) {
+        setOpen(false);
+      }
+    };
+    window.addEventListener('mousedown', onPointerDown);
+    return () => window.removeEventListener('mousedown', onPointerDown);
+  }, [open]);
+
+  const memberDisplayName = (uid: string) => {
+    const found = members.find((m) => m.uid === uid);
+    return found?.name?.trim() || uid;
+  };
+
+  const trimmed = query.trim();
+  const lowerQuery = trimmed.toLowerCase();
+  const filteredMembers = members.filter((m) => {
+    if (!lowerQuery) return true;
+    const name = (m.name || '').trim().toLowerCase();
+    return name.includes(lowerQuery) || m.uid.toLowerCase().includes(lowerQuery);
+  });
+
+  const exactMatch = trimmed
+    ? members.find((m) => m.name.trim() === trimmed || m.uid === trimmed)
+    : undefined;
+  const canAddCustom = Boolean(trimmed && !exactMatch && !selected.includes(trimmed));
+
+  function toggleMember(uid: string) {
+    if (selected.includes(uid)) {
+      onChange(selected.filter((x) => x !== uid));
+    } else {
+      onChange([...selected, uid]);
+    }
+    setQuery('');
+    inputRef.current?.focus();
+  }
+
+  function commitInput() {
+    if (!trimmed) return;
+    const targetUid = exactMatch ? exactMatch.uid : trimmed;
+    if (!selected.includes(targetUid)) {
+      onChange([...selected, targetUid]);
+    }
+    setQuery('');
+  }
+
+  return (
+    <div ref={wrapRef} className="member-combobox">
+      <div
+        className={`member-combobox-control${open ? ' open' : ''}`}
+        onClick={() => {
+          inputRef.current?.focus();
+          setOpen(true);
+        }}
+      >
+        <div className="member-combobox-tags">
+          {selected.map((uid) => (
+            <span key={uid} className="pill info member-combobox-tag">
+              <span>{memberDisplayName(uid)}</span>
+              <button
+                type="button"
+                className="member-tag-remove"
+                aria-label={`移除成员 ${memberDisplayName(uid)}`}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onChange(selected.filter((x) => x !== uid));
+                }}
+              >
+                <X size={11} />
+              </button>
+            </span>
+          ))}
+          <input
+            ref={inputRef}
+            role="combobox"
+            aria-expanded={open}
+            aria-autocomplete="list"
+            aria-label={ariaLabel}
+            className="member-combobox-input"
+            value={query}
+            onFocus={() => setOpen(true)}
+            onChange={(e) => {
+              setQuery(e.target.value);
+              setOpen(true);
+            }}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault();
+                if (trimmed) {
+                  commitInput();
+                } else if (filteredMembers.length > 0) {
+                  toggleMember(filteredMembers[0].uid);
+                }
+              } else if (e.key === 'Backspace' && !query && selected.length > 0) {
+                onChange(selected.slice(0, -1));
+              } else if (e.key === 'Escape' && open) {
+                e.preventDefault();
+                e.stopPropagation();
+                setOpen(false);
+              }
+            }}
+            placeholder={
+              selected.length > 0
+                ? '继续输入或选择成员...'
+                : (members.length > 0 ? '输入或下拉选择群成员' : '输入成员名称或 UID 后按回车添加')
+            }
+          />
+        </div>
+        <button
+          type="button"
+          className="member-combobox-toggle"
+          aria-label={open ? '收起成员列表' : '展开成员列表'}
+          tabIndex={-1}
+          onClick={(e) => {
+            e.stopPropagation();
+            setOpen((v) => {
+              const next = !v;
+              if (next) inputRef.current?.focus();
+              return next;
+            });
+          }}
+        >
+          <ChevronDown size={15} />
+        </button>
+      </div>
+
+      {open && (
+        <div role="listbox" aria-label="群成员列表" className="member-combobox-menu">
+          {filteredMembers.map((m) => {
+            const isSelected = selected.includes(m.uid);
+            const displayName = m.name.trim() || m.uid;
+            return (
+              <button
+                key={m.uid}
+                type="button"
+                role="option"
+                aria-selected={isSelected}
+                className={`member-combobox-option${isSelected ? ' selected' : ''}`}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => toggleMember(m.uid)}
+              >
+                <span>{displayName}</span>
+                {isSelected && <Check size={14} className="member-combobox-check" />}
+              </button>
+            );
+          })}
+          {canAddCustom && (
+            <button
+              type="button"
+              role="option"
+              aria-selected={false}
+              className="member-combobox-option member-combobox-custom"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={commitInput}
+            >
+              <Plus size={13} />
+              <span>添加「{trimmed}」</span>
+            </button>
+          )}
+          {filteredMembers.length === 0 && !canAddCustom && (
+            <div className="member-combobox-empty">
+              {members.length > 0 ? '无匹配成员，可直接输入后按回车添加' : '群内有人发言后将自动识别成员，也可直接输入后按回车添加'}
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
 }
 
-function UidListInput({
+function MemberSingleCombobox({
+  members,
   value,
+  selectedUid,
   onChange,
   placeholder,
 }: {
-  value: string[];
-  onChange: (v: string[]) => void;
+  members: GroupMemberInfo[];
+  value: string;
+  selectedUid: string;
+  onChange: (next: { input: string; uid: string; name: string }) => void;
   placeholder?: string;
 }) {
-  const [draft, setDraft] = useState(() => value.join(', '));
-  const valueKey = value.join(',');
+  const [open, setOpen] = useState(false);
+  const wrapRef = useRef<HTMLDivElement>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
-    setDraft((prev) => (parseUidList(prev).join(',') === valueKey ? prev : value.join(', ')));
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [valueKey]);
+    if (!open) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) {
+        setOpen(false);
+      }
+    };
+    window.addEventListener('mousedown', onPointerDown);
+    return () => window.removeEventListener('mousedown', onPointerDown);
+  }, [open]);
+
+  const lower = value.trim().toLowerCase();
+  const filteredMembers = members.filter((m) => {
+    if (!lower) return true;
+    const name = (m.name || '').trim().toLowerCase();
+    return name.includes(lower) || m.uid.toLowerCase().includes(lower);
+  });
 
   return (
-    <input
-      value={draft}
-      placeholder={placeholder}
-      onChange={(e) => {
-        const nextRaw = e.target.value;
-        setDraft(nextRaw);
-        onChange(parseUidList(nextRaw));
-      }}
-    />
+    <div ref={wrapRef} className="member-combobox">
+      <div
+        className={`member-combobox-control${open ? ' open' : ''}`}
+        onClick={() => {
+          inputRef.current?.focus();
+          setOpen(true);
+        }}
+      >
+        <input
+          ref={inputRef}
+          role="combobox"
+          aria-expanded={open}
+          aria-autocomplete="list"
+          aria-label="被代答人"
+          className="member-combobox-input"
+          value={value}
+          placeholder={placeholder}
+          onFocus={() => setOpen(true)}
+          onChange={(e) => {
+            const val = e.target.value;
+            const trimmed = val.trim();
+            const matched = members.find((m) => m.name.trim() === trimmed || m.uid === trimmed);
+            onChange({
+              input: val,
+              uid: matched ? matched.uid : (/^\d+$/.test(trimmed) ? trimmed : ''),
+              name: matched ? matched.name : (/^\d+$/.test(trimmed) ? '' : trimmed),
+            });
+            setOpen(true);
+          }}
+          onKeyDown={(e) => {
+            if (e.key === 'Escape' && open) {
+              e.preventDefault();
+              e.stopPropagation();
+              setOpen(false);
+            }
+          }}
+        />
+        <button
+          type="button"
+          className="member-combobox-toggle"
+          aria-label={open ? '收起成员列表' : '展开成员列表'}
+          tabIndex={-1}
+          onClick={(e) => {
+            e.stopPropagation();
+            setOpen((v) => {
+              const next = !v;
+              if (next) inputRef.current?.focus();
+              return next;
+            });
+          }}
+        >
+          <ChevronDown size={15} />
+        </button>
+      </div>
+
+      {open && (
+        <div role="listbox" aria-label="被代答人列表" className="member-combobox-menu">
+          {filteredMembers.length > 0 ? filteredMembers.map((m) => {
+            const isSelected = Boolean(selectedUid && selectedUid === m.uid);
+            const displayName = m.name.trim() || m.uid;
+            return (
+              <button
+                key={m.uid}
+                type="button"
+                role="option"
+                aria-selected={isSelected}
+                className={`member-combobox-option${isSelected ? ' selected' : ''}`}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => {
+                  onChange({ input: displayName, uid: m.uid, name: m.name });
+                  setOpen(false);
+                }}
+              >
+                <span>{displayName}</span>
+                {isSelected && <Check size={14} className="member-combobox-check" />}
+              </button>
+            );
+          }) : (
+            <div className="member-combobox-empty">
+              {members.length > 0 ? '无匹配成员，可直接输入姓名' : '群内有人发言后将自动识别成员，也可直接输入姓名'}
+            </div>
+          )}
+        </div>
+      )}
+    </div>
   );
 }
 
 interface GroupsPageProps {
   config: ConfigurationSnapshot;
   runtime: SupervisorState;
-  onNavigate: (route: NavRoute, subTab?: string) => void;
   onConfigUpdated: (next: {
     config: ConfigurationSnapshot;
     backups: BackupManifest[];
@@ -97,7 +375,7 @@ function formatPermission(perm: { mode: string; users: string[]; explicitEmptyAr
   }
 }
 
-export function GroupsPage({ config, runtime, onNavigate, onConfigUpdated }: GroupsPageProps) {
+export function GroupsPage({ config, runtime, onConfigUpdated }: GroupsPageProps) {
   const [liveGroups, setLiveGroups] = useState<LiveGroupInfo[]>([]);
   const [feedback, setFeedback] = useState<{ kind: 'ok' | 'warn' | 'danger'; text: string } | null>(null);
 
@@ -109,12 +387,10 @@ export function GroupsPage({ config, runtime, onNavigate, onConfigUpdated }: Gro
     chatId: string;
     name: string;
     agents: string[];
-    projects: string[];
     directPermissionMode: 'inherit' | 'allow_all' | 'allowlist';
     allowedUsers: string[];
     delegates: DelegateDraftRule[];
   } | null>(null);
-  const [userDraft, setUserDraft] = useState('');
   const delegatesListRef = useRef<HTMLDivElement | null>(null);
 
   // 重置会话二次确认
@@ -172,15 +448,9 @@ export function GroupsPage({ config, runtime, onNavigate, onConfigUpdated }: Gro
     return [...byUid.values()];
   }, [editingGroup, liveGroups]);
 
-  const memberLabel = (uid: string) => {
-    const found = knownMembers.find((m) => m.uid === uid);
-    return found?.name ? `${found.name} · ${uid}` : uid;
-  };
-
   function openGroupEditor(g?: GroupView | LiveGroupInfo) {
     setFeedback(null);
     setModalError('');
-    setUserDraft('');
     if (!g) {
       setEditingGroup({
         isNew: true,
@@ -188,7 +458,6 @@ export function GroupsPage({ config, runtime, onNavigate, onConfigUpdated }: Gro
         chatId: '',
         name: '',
         agents: connectionsFor(ids[0]).slice(0, 1).map((c) => c.id),
-        projects: [],
         directPermissionMode: 'inherit',
         allowedUsers: [],
         delegates: [],
@@ -216,7 +485,6 @@ export function GroupsPage({ config, runtime, onNavigate, onConfigUpdated }: Gro
         chatId: g.chatId,
         name: g.name,
         agents: [...g.agents],
-        projects: [...g.projectKeys],
         directPermissionMode: g.directPermission.mode,
         allowedUsers: g.directPermission.mode === 'allowlist' ? [...g.directPermission.users] : [],
         delegates: mappedDelegates,
@@ -228,7 +496,6 @@ export function GroupsPage({ config, runtime, onNavigate, onConfigUpdated }: Gro
         chatId: g.chatId,
         name: g.name || g.chatId,
         agents: [...g.agents],
-        projects: [...g.projects],
         directPermissionMode: 'inherit',
         allowedUsers: [],
         delegates: [],
@@ -283,7 +550,6 @@ export function GroupsPage({ config, runtime, onNavigate, onConfigUpdated }: Gro
           chatId: editingGroup.chatId.trim(),
           name: editingGroup.name.trim(),
           agents: editingGroup.agents,
-          projects: editingGroup.projects,
           directPermissionMode: editingGroup.directPermissionMode,
           allowedUsers: editingGroup.directPermissionMode === 'allowlist' ? editingGroup.allowedUsers : undefined,
           delegates: delegatesPayload,
@@ -395,7 +661,7 @@ export function GroupsPage({ config, runtime, onNavigate, onConfigUpdated }: Gro
   return (
     <div className="stack">
       <div className="row-between">
-        <span className="secondary">按群配置可用平台机器人、谁能 @ 机器人、成员代答规则及关联业务项目。</span>
+        <span className="secondary">按群配置可用平台机器人、谁能 @ 机器人及成员代答规则。</span>
         <button className="btn btn-primary btn-sm" onClick={() => openGroupEditor()}>
           <Plus size={14} /> 新增群聊规则
         </button>
@@ -437,7 +703,6 @@ export function GroupsPage({ config, runtime, onNavigate, onConfigUpdated }: Gro
                   <th>群名称 / ID</th>
                   <th>可用平台机器人</th>
                   <th>触发权限与代答</th>
-                  <th>关联项目</th>
                   <th style={{ width: 136 }}>操作</th>
                 </tr>
               </thead>
@@ -470,26 +735,6 @@ export function GroupsPage({ config, runtime, onNavigate, onConfigUpdated }: Gro
                         <div className="muted" style={{ fontSize: 11.5 }}>
                           代答：{g.delegateRules.map((r) => `${r.people.map((p) => p.name || p.uid).join('/')} · ${({ allow_all: '所有人', inherit: '跟随群设置', disabled: '已关闭', allowlist: '指定成员' })[r.permission.mode]}`).join('；')}
                         </div>
-                      )}
-                    </td>
-                    <td>
-                      {g.projectKeys.length ? (
-                        <div className="row-wrap" style={{ gap: 5 }}>
-                          {g.projectKeys.map((pk) => {
-                            const exists = config.projects.some((p) => p.key === pk);
-                            return (
-                              <span
-                                key={pk}
-                                className={`pill ${exists ? 'signal' : 'warn'}`}
-                                title={exists ? undefined : '该项目尚未在「项目管理」中定义'}
-                              >
-                                {pk}{!exists ? ' · 未配置' : ''}
-                              </span>
-                            );
-                          })}
-                        </div>
-                      ) : (
-                        <span className="muted">仅问答</span>
                       )}
                     </td>
                     <td>
@@ -632,80 +877,11 @@ export function GroupsPage({ config, runtime, onNavigate, onConfigUpdated }: Gro
                   onChange={(m) => setEditingGroup({ ...editingGroup, directPermissionMode: m })}
                 />
                 {editingGroup.directPermissionMode === 'allowlist' && (
-                  <div className="stack-sm">
-                    {knownMembers.length > 0 && (
-                      <div className="stack-sm" style={{ gap: 6 }}>
-                        <span className="muted" style={{ fontSize: 12 }}>已识别群成员，点击直接加入或移除：</span>
-                        <div className="row-wrap">
-                          {knownMembers.map((m) => {
-                            const sel = editingGroup.allowedUsers.includes(m.uid);
-                            return (
-                              <ChipToggle
-                                key={m.uid}
-                                selected={sel}
-                                label={m.name ? `${m.name} · ${m.uid}` : m.uid}
-                                onClick={() => setEditingGroup({
-                                  ...editingGroup,
-                                  allowedUsers: sel
-                                    ? editingGroup.allowedUsers.filter((x) => x !== m.uid)
-                                    : [...editingGroup.allowedUsers, m.uid],
-                                })}
-                              />
-                            );
-                          })}
-                        </div>
-                      </div>
-                    )}
-                    {editingGroup.allowedUsers.length > 0 && (
-                      <div className="row-wrap">
-                        {editingGroup.allowedUsers.map((uid) => (
-                          <span key={uid} className="pill info mono">
-                            {memberLabel(uid)}
-                            <IconButton
-                              compact
-                              icon={X}
-                              label="移除成员"
-                              onClick={() => setEditingGroup({
-                                ...editingGroup,
-                                allowedUsers: editingGroup.allowedUsers.filter((x) => x !== uid),
-                              })}
-                            />
-                          </span>
-                        ))}
-                      </div>
-                    )}
-                    <div className="row">
-                      <input
-                        value={userDraft}
-                        onChange={(e) => setUserDraft(e.target.value)}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter' && userDraft.trim()) {
-                            e.preventDefault();
-                            const raw = userDraft.trim();
-                            const matched = knownMembers.find((m) => m.name === raw || m.uid === raw);
-                            const uid = matched ? matched.uid : raw;
-                            setEditingGroup({ ...editingGroup, allowedUsers: [...new Set([...editingGroup.allowedUsers, uid])] });
-                            setUserDraft('');
-                          }
-                        }}
-                        placeholder={knownMembers.length > 0 ? '也可手动输入成员 UID 或姓名后添加' : '群内有人发言后将自动识别成员，也可直接输入 UID'}
-                        style={{ flex: 1, padding: '7px 10px', borderRadius: 6, border: '1px solid var(--border-strong)' }}
-                      />
-                      <button
-                        className="btn btn-sm"
-                        onClick={() => {
-                          if (!userDraft.trim()) return;
-                          const raw = userDraft.trim();
-                          const matched = knownMembers.find((m) => m.name === raw || m.uid === raw);
-                          const uid = matched ? matched.uid : raw;
-                          setEditingGroup({ ...editingGroup, allowedUsers: [...new Set([...editingGroup.allowedUsers, uid])] });
-                          setUserDraft('');
-                        }}
-                      >
-                        添加
-                      </button>
-                    </div>
-                  </div>
+                  <MemberMultiCombobox
+                    members={knownMembers}
+                    selected={editingGroup.allowedUsers}
+                    onChange={(nextUsers) => setEditingGroup({ ...editingGroup, allowedUsers: nextUsers })}
+                  />
                 )}
               </div>
 
@@ -778,60 +954,25 @@ export function GroupsPage({ config, runtime, onNavigate, onConfigUpdated }: Gro
                               </select>
                             </div>
                             <div className="field">
-                              <label>
-                                被代答人
-                                {rule.personUid && (
-                                  <span className="pill ok mono" style={{ marginLeft: 8, fontSize: 11 }}>
-                                    UID {rule.personUid}
-                                  </span>
-                                )}
-                              </label>
-                              <input
+                              <label>被代答人</label>
+                              <MemberSingleCombobox
+                                members={knownMembers}
                                 value={rule.personInput}
-                                placeholder="填写群内显示的姓名，或下方点选已识别成员"
-                                onChange={(e) => {
-                                  const val = e.target.value;
-                                  const matched = knownMembers.find((m) => m.name === val.trim() || m.uid === val.trim());
+                                selectedUid={rule.personUid}
+                                placeholder="输入或下拉选择群成员"
+                                onChange={(nextPerson) => {
                                   const list = [...editingGroup.delegates];
                                   list[idx] = {
                                     ...rule,
-                                    personInput: val,
-                                    personUid: matched ? matched.uid : (/^\d+$/.test(val.trim()) ? val.trim() : ''),
-                                    personName: matched ? matched.name : (/^\d+$/.test(val.trim()) ? '' : val.trim()),
+                                    personInput: nextPerson.input,
+                                    personUid: nextPerson.uid,
+                                    personName: nextPerson.name,
                                   };
                                   setEditingGroup({ ...editingGroup, delegates: list });
                                 }}
                               />
                             </div>
                           </div>
-
-                          {knownMembers.length > 0 && (
-                            <div className="stack-sm" style={{ gap: 6 }}>
-                              <span className="muted" style={{ fontSize: 12 }}>点击选择已识别的群成员：</span>
-                              <div className="row-wrap">
-                                {knownMembers.map((m) => {
-                                  const sel = rule.personUid === m.uid;
-                                  return (
-                                    <ChipToggle
-                                      key={m.uid}
-                                      selected={sel}
-                                      label={m.name ? `${m.name} · ${m.uid}` : m.uid}
-                                      onClick={() => {
-                                        const list = [...editingGroup.delegates];
-                                        list[idx] = {
-                                          ...rule,
-                                          personInput: m.name || m.uid,
-                                          personUid: m.uid,
-                                          personName: m.name,
-                                        };
-                                        setEditingGroup({ ...editingGroup, delegates: list });
-                                      }}
-                                    />
-                                  );
-                                })}
-                              </div>
-                            </div>
-                          )}
 
                           <div className="row-between">
                             <span style={{ fontSize: 12, fontWeight: 600 }}>谁可以触发此代答</span>
@@ -851,91 +992,25 @@ export function GroupsPage({ config, runtime, onNavigate, onConfigUpdated }: Gro
                             />
                           </div>
                           {rule.permissionMode === 'allowlist' && (
-                            <div className="stack-sm">
-                              {knownMembers.length > 0 && (
-                                <div className="row-wrap">
-                                  {knownMembers.map((m) => {
-                                    const sel = rule.allowedTriggerUsers.includes(m.uid);
-                                    return (
-                                      <ChipToggle
-                                        key={m.uid}
-                                        selected={sel}
-                                        label={m.name ? `${m.name} · ${m.uid}` : m.uid}
-                                        onClick={() => {
-                                          const list = [...editingGroup.delegates];
-                                          const nextUsers = sel
-                                            ? rule.allowedTriggerUsers.filter((x) => x !== m.uid)
-                                            : [...rule.allowedTriggerUsers, m.uid];
-                                          list[idx] = { ...rule, allowedTriggerUsers: nextUsers };
-                                          setEditingGroup({ ...editingGroup, delegates: list });
-                                        }}
-                                      />
-                                    );
-                                  })}
-                                </div>
-                              )}
-                              <div className="field">
-                                <label>允许触发代答的成员 UID</label>
-                                <UidListInput
-                                  value={rule.allowedTriggerUsers}
-                                  placeholder="多个 UID 用逗号分隔，或直接点选上方群成员"
-                                  onChange={(nextUsers) => {
-                                    const list = [...editingGroup.delegates];
-                                    list[idx] = {
-                                      ...rule,
-                                      allowedTriggerUsers: nextUsers,
-                                    };
-                                    setEditingGroup({ ...editingGroup, delegates: list });
-                                  }}
-                                />
-                              </div>
-                            </div>
+                            <MemberMultiCombobox
+                              members={knownMembers}
+                              selected={rule.allowedTriggerUsers}
+                              ariaLabel="允许触发代答的指定成员"
+                              onChange={(nextUsers) => {
+                                const list = [...editingGroup.delegates];
+                                list[idx] = {
+                                  ...rule,
+                                  allowedTriggerUsers: nextUsers,
+                                };
+                                setEditingGroup({ ...editingGroup, delegates: list });
+                              }}
+                            />
                           )}
                         </div>
                       ))
                     )}
                   </div>
                 </div>
-              </div>
-
-              <div className="stack-sm">
-                <div className="row-between">
-                  <div style={{ fontWeight: 600, fontSize: 12.5 }}>关联业务项目</div>
-                  {config.projects.length === 0 && (
-                    <button
-                      type="button"
-                      className="btn btn-sm"
-                      onClick={() => {
-                        setEditingGroup(null);
-                        onNavigate('projects');
-                      }}
-                    >
-                      前往项目管理
-                    </button>
-                  )}
-                </div>
-                {config.projects.length === 0 ? (
-                  <div className="muted" style={{ fontSize: 12 }}>
-                    尚未配置业务项目，可先前往「项目管理」添加项目与本地 Git 仓库后再回来关联。
-                  </div>
-                ) : (
-                  <div className="row-wrap">
-                    {config.projects.map((p) => {
-                      const sel = editingGroup.projects.includes(p.key);
-                      return (
-                        <ChipToggle
-                          key={p.key}
-                          selected={sel}
-                          label={`${p.name} · ${p.key}`}
-                          onClick={() => setEditingGroup({
-                            ...editingGroup,
-                            projects: sel ? editingGroup.projects.filter((x) => x !== p.key) : [...editingGroup.projects, p.key],
-                          })}
-                        />
-                      );
-                    })}
-                  </div>
-                )}
               </div>
             </div>
             <div className="modal-footer">

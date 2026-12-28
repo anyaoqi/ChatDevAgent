@@ -1,25 +1,16 @@
 import { useRef, useState } from 'react';
 import {
   Activity,
-  Bot,
-  Pencil,
   AlertTriangle,
   ArrowDownToLine,
   ArrowRight,
   Clock,
   Eraser,
   FolderOpen,
-  Lock,
-  LockOpen,
-  Pause,
-  Play,
   Plus,
   RefreshCw,
   RotateCcw,
-  ShieldAlert,
-  ShieldCheck,
   Terminal,
-  Trash2,
   X,
 } from 'lucide-react';
 import type {
@@ -29,28 +20,21 @@ import type {
   EventTraceItem,
   NavRoute,
   SupervisorState,
-  WorktreeGcResult,
 } from '../types/desktop';
 import {
-  getPlatformRobotName,
-  resolveLocalBotDisplay,
-  resolveOaCallbackUrl,
   toolNames,
   PLATFORM_LABELS,
   type PlatformId,
 } from '../platforms';
-import { IconButton, Modal, SegmentedControl, CopyButton, useEscapeKey, useModalFocusTrap } from '../components/Controls';
+import { IconButton, SegmentedControl, CopyButton, useEscapeKey, useModalFocusTrap } from '../components/Controls';
 import { BridgeTopology } from '../components/BridgeTopology';
-import { ConnectionTestModal, type ConnectionTestTarget } from '../components/ConnectionTestModal';
 import type { ConfigIssue } from '../types/desktop';
 
 function issueRoute(iss: ConfigIssue): { route: NavRoute; sub?: string } {
   if (iss.scope === 'connection') return { route: 'connections' };
-  if (iss.scope === 'project') return { route: 'projects' };
   if (iss.scope === 'group') return { route: 'groups' };
-  if (iss.scope === 'channel') return { route: 'channels', sub: iss.target };
-  if (iss.scope === 'agents' || iss.scope === 'groups' || iss.scope === 'env') return { route: 'settings', sub: 'data' };
-  return { route: 'settings', sub: 'network' };
+  if (iss.scope === 'channel') return { route: 'connections' };
+  return { route: 'settings', sub: 'platforms' };
 }
 
 interface OverviewPageProps {
@@ -60,7 +44,6 @@ interface OverviewPageProps {
   busyAction: string;
   onStart: () => void;
   onRestart: () => void;
-  onTogglePause: (agentId?: string) => void;
   onRefresh: () => void;
   onNavigate: (route: NavRoute, subTab?: string) => void;
   onOpenWizard: (conn?: ConnectionView | null) => void;
@@ -74,15 +57,6 @@ function formatTime(ts?: number | string | null) {
   return d.toLocaleTimeString('zh-CN', { hour12: false });
 }
 
-function formatDuration(sinceMs?: number) {
-  if (!sinceMs) return '—';
-  const sec = Math.max(0, Math.round((Date.now() - sinceMs) / 1000));
-  if (sec < 60) return `${sec} 秒`;
-  const min = Math.floor(sec / 60);
-  if (min < 60) return `${min} 分 ${sec % 60} 秒`;
-  return `${Math.floor(min / 60)} 小时 ${min % 60} 分`;
-}
-
 export function OverviewPage({
   config,
   runtime,
@@ -90,13 +64,11 @@ export function OverviewPage({
   busyAction,
   onStart,
   onRestart,
-  onTogglePause,
   onRefresh,
   onNavigate,
   onOpenWizard,
   onOpenKnownPath,
 }: OverviewPageProps) {
-  const [testTarget, setTestTarget] = useState<ConnectionTestTarget | null>(null);
   const snap = runtime.snapshot;
   const external = runtime.status === 'port_conflict' && runtime.portOwner?.isChatDevAgent;
   const isRunning = runtime.status === 'running';
@@ -106,11 +78,6 @@ export function OverviewPage({
   const otherErrors = issueErrors.filter(i => i.scope !== 'channel');
   const issueWarnings = config.issues.filter((i) => i.level === 'warning');
 
-  // 安全运维：Worktree GC 预览与二次确认清理 + 残留锁二次确认释放
-  const [gcLoading, setGcLoading] = useState(false);
-  const [gcPreview, setGcPreview] = useState<WorktreeGcResult | null>(null);
-  const [confirmGcOpen, setConfirmGcOpen] = useState(false);
-  const [confirmLock, setConfirmLock] = useState<{ name: string; owner: string } | null>(null);
   const [opsFeedback, setOpsFeedback] = useState<{ kind: 'ok' | 'warn' | 'danger'; text: string } | null>(null);
   const [showIssues, setShowIssues] = useState(false);
   const owner = runtime.portOwner;
@@ -140,69 +107,6 @@ export function OverviewPage({
     return idx >= 0 ? runtime.recentLogs.slice(idx + 1) : runtime.recentLogs;
   })();
 
-  async function handleGcPreview() {
-    setGcLoading(true);
-    setOpsFeedback(null);
-    try {
-      const res = await window.chatDevDesktop.gcWorktreesPreview();
-      setGcPreview(res);
-      if (!res.ok) {
-        setOpsFeedback({ kind: 'danger', text: res.error || 'Worktree 扫描失败' });
-      }
-    } catch (e) {
-      setOpsFeedback({ kind: 'danger', text: `Worktree 扫描异常：${e instanceof Error ? e.message : String(e)}` });
-    } finally {
-      setGcLoading(false);
-    }
-  }
-
-  async function handleGcApply() {
-    setGcLoading(true);
-    setOpsFeedback(null);
-    try {
-      const res = await window.chatDevDesktop.gcWorktreesApply({ confirmed: true });
-      setConfirmGcOpen(false);
-      setGcPreview(res);
-      if (res.ok) {
-        setOpsFeedback({
-          kind: 'ok',
-          text: `安全回收完成：清理 ${res.removed?.length ?? 0} 个闲置目录、清除 ${res.pruned?.length ?? 0} 条幽灵记录、跳过 ${res.skipped?.length ?? 0} 个未提交/未推送目录，Git 分支均已保留。`,
-        });
-      } else {
-        setOpsFeedback({ kind: 'danger', text: res.error || '回收失败' });
-      }
-    } catch (e) {
-      setConfirmGcOpen(false);
-      setOpsFeedback({ kind: 'danger', text: `安全回收异常：${e instanceof Error ? e.message : String(e)}` });
-    } finally {
-      setGcLoading(false);
-    }
-  }
-
-  async function handleConfirmReleaseLock() {
-    if (!confirmLock) return;
-    const lockInfo = confirmLock;
-    setOpsFeedback(null);
-    try {
-      const res = await window.chatDevDesktop.releaseLock({
-        confirmed: true,
-        name: lockInfo.name,
-        owner: lockInfo.owner,
-      });
-      setConfirmLock(null);
-      if (res.ok) {
-        setOpsFeedback({ kind: 'ok', text: `已释放残留锁：${lockInfo.name}` });
-        onRefresh();
-      } else {
-        setOpsFeedback({ kind: 'danger', text: res.error || '释放锁失败' });
-      }
-    } catch (e) {
-      setConfirmLock(null);
-      setOpsFeedback({ kind: 'danger', text: `释放锁异常：${e instanceof Error ? e.message : String(e)}` });
-    }
-  }
-
-  const gcCleanableCount = (gcPreview?.removed?.length ?? 0) + (gcPreview?.pruned?.length ?? 0);
   const filteredTraces = (snap?.recentTraces || []).filter((t) => {
     if (t.channel && !config.system.channels.includes(t.channel)) return false;
     if (traceFilter === 'problems' && t.level === 'info') return false;
@@ -227,10 +131,8 @@ export function OverviewPage({
   const navigateActionHint = (hint: string) => {
     setSelectedTrace(null);
     if (hint === 'groups') onNavigate('groups');
-    else if (hint === 'connections') onNavigate('connections');
-    else if (hint === 'channels') onNavigate('channels');
-    else if (hint === 'agents') onNavigate('agents');
-    else if (hint === 'settings:policy') onNavigate('settings', 'policy');
+    else if (hint === 'connections' || hint === 'channels' || hint === 'agents') onNavigate('connections');
+    else if (hint === 'settings:policy') onNavigate('settings', 'platforms');
     else onNavigate('overview');
   };
 
@@ -246,22 +148,17 @@ export function OverviewPage({
         </div>
         <ol>
           <li>
-            <div><strong>选择聊天平台</strong><p>准备好机器人的应用信息。需要安装平台组件或扫码登录时，先打开「平台机器人」。</p></div>
-            <button className="btn btn-sm" onClick={() => onNavigate('channels')}>平台机器人 <ArrowRight size={14} /></button>
+            <div><strong>配置回调与凭据</strong><p>在连接向导中复制回调地址，填写平台企业与应用凭据即可完成接入。</p></div>
+            <button className="btn btn-sm" onClick={() => onNavigate('connections')}>连接管理 <ArrowRight size={14} /></button>
           </li>
           <li>
             <div><strong>选择本地助手</strong><p>向导会自动查找这台电脑上已有的 Mira 或 OpenBot 助手。</p></div>
-            <button className="btn btn-sm" onClick={() => onNavigate('agents')}>查看本地助手 <ArrowRight size={14} /></button>
+            <button className="btn btn-sm" onClick={() => onNavigate('settings', 'platforms')}>平台与助手 <ArrowRight size={14} /></button>
           </li>
           <li>
             <div><strong>在测试群里试用</strong><p>先设置谁可以使用，再在群里 @机器人，检查能否收到回复。</p></div>
           </li>
         </ol>
-        <footer>
-          <button className="btn btn-sm" onClick={() => onNavigate('settings', 'legacy')}>从旧版源码导入</button>
-          <button className="btn btn-sm" onClick={() => onNavigate('settings', 'template')}>导入团队模板</button>
-          <button className="btn btn-sm" onClick={() => onNavigate('settings', 'network')}>网络设置</button>
-        </footer>
       </section>
     );
   }
@@ -275,7 +172,7 @@ export function OverviewPage({
           <div>
             <strong>{external ? '已有 ChatBotLink 服务在运行' : '其他程序占用了服务端口'} · {runtime.portOwner?.port ?? config.system.port}</strong>
             <div>{external ? '桌面端无法管理该服务。要切换到桌面端，请先停止原服务，再重新检测。'
-              : '请先释放端口，或在网络设置中更换端口。'}</div>
+              : '请先释放被占用的服务端口，再重新检测并启动。'}</div>
             {owner && (owner.pid || owner.processName) && (
               <div className="row-wrap owner-meta">
                 {owner.pid && <span className="mono">PID {owner.pid}</span>}
@@ -302,7 +199,6 @@ export function OverviewPage({
             )}
           </div>
           <div className="row-wrap">
-            <button className="btn btn-sm" onClick={() => onNavigate('settings', 'network')}>网络设置</button>
             <button className="btn btn-primary btn-sm" disabled={Boolean(busyAction)} onClick={onStart}>
               <RefreshCw size={14} /> 重新检测并启动
             </button>
@@ -328,11 +224,11 @@ export function OverviewPage({
             </ul>
           )}
           <div className="row-wrap">
-            <button className="btn btn-primary btn-sm" onClick={() => onNavigate('channels', missingPlatform?.id)}>
-              补齐平台机器人凭证
+            <button className="btn btn-primary btn-sm" onClick={() => onNavigate('connections')}>
+              前往连接管理补齐凭据
               <ArrowRight size={14} />
             </button>
-            <button className="btn btn-sm" onClick={() => onNavigate('settings', 'network')}>
+            <button className="btn btn-sm" onClick={() => onNavigate('settings', 'platforms')}>
               前往系统设置
             </button>
             <button className="btn btn-sm" disabled={Boolean(busyAction)} onClick={onStart}>
@@ -359,7 +255,7 @@ export function OverviewPage({
         <div className="alert warn">
           <div className="row-between">
             <strong>{missingPlatform.name} 还缺少应用信息，补齐后才能收发消息。</strong>
-            <button className="btn btn-sm" onClick={() => onNavigate('channels', missingPlatform.id)}>去填写 <ArrowRight size={14} /></button>
+            <button className="btn btn-sm" onClick={() => onNavigate('connections')}>去填写 <ArrowRight size={14} /></button>
           </div>
         </div>
       )}
@@ -373,6 +269,8 @@ export function OverviewPage({
         issueWarningsCount={issueWarnings.length}
         missingPlatform={Boolean(missingPlatform)}
         showIssues={showIssues}
+        busyAction={busyAction}
+        onRefresh={onRefresh}
         onToggleIssues={() => setShowIssues((v) => !v)}
         onNavigate={onNavigate}
         onOpenWizard={onOpenWizard}
@@ -419,170 +317,6 @@ export function OverviewPage({
         </div>
       )}
 
-      {/* 连接总览表 + 核心控制栏 */}
-      <div className="card">
-        <div className="card-header">
-          <h3 className="card-title">
-            <Activity size={16} />
-            连接与服务
-          </h3>
-          <div className="row-wrap">
-            {isRunning && runtime.status !== 'port_conflict' && (
-              <button className="btn btn-sm" disabled={isTransitioning || Boolean(busyAction)} onClick={() => onTogglePause()}>
-                {snap?.intake.paused ? <Play size={14} /> : <Pause size={14} />}
-                {snap?.intake.paused ? '恢复接单' : '暂停接单'}
-              </button>
-            )}
-            {runtime.status !== 'port_conflict' && (
-              <button className="btn btn-sm" disabled={Boolean(busyAction)} onClick={onRefresh}>
-                <RefreshCw size={14} /> 刷新
-              </button>
-            )}
-          </div>
-        </div>
-
-        <div className="card-body" style={{ padding: 0 }}>
-          {config.connections.length === 0 ? (
-            <div className="empty-state">
-              <div>还没有固定连接。点击右上角「新建连接」选择平台和本地助手。</div>
-              <div className="row-wrap">
-                <button className="btn btn-sm" onClick={() => onNavigate('settings', 'legacy')}>
-                  只读预览旧版配置
-                </button>
-              </div>
-            </div>
-          ) : (
-            <table className="table">
-              <thead>
-                <tr>
-                  <th>平台机器人</th>
-                  <th>本地助手</th>
-                  <th>状态 / 最近收信</th>
-                  <th>最近回复</th>
-                  <th style={{ width: 150 }}>快捷操作</th>
-                </tr>
-              </thead>
-              <tbody>
-                {config.connections.map((conn) => {
-                  const oa = conn.channelBindings[conn.primaryChannel];
-                  const platformDisplayName = getPlatformRobotName(conn);
-                  const localBotDisplay = resolveLocalBotDisplay(
-                    discovered,
-                    conn.localTarget.tool,
-                    conn.localTarget.botId,
-                    conn.localTarget.botMode,
-                  );
-                  const channel = snap?.channels.find(ch => ch.id === conn.primaryChannel);
-                  const liveAgent = snap?.agents.find((a) => a.id === conn.id);
-                  const stat = liveAgent?.stats || snap?.connectionStats?.[conn.id] || null;
-                  return (
-                    <tr key={conn.id}>
-                      <td>
-                        <strong className="entity" title={[conn.id, oa?.webhookPath].filter(Boolean).join(' · ')}>
-                          <Bot size={17} />{platformDisplayName}
-                        </strong>
-                        <div className="meta muted" title={oa?.webhookPath}>
-                          {PLATFORM_LABELS[conn.primaryChannel as PlatformId]}
-                          {conn.name && conn.name !== platformDisplayName ? ` · 别名：${conn.name}` : ''}
-                        </div>
-                      </td>
-                      <td>
-                        <div title={localBotDisplay.id || undefined}>
-                          <strong>{localBotDisplay.name}</strong>
-                        </div>
-                        <div className="muted" style={{ fontSize: 12 }}>
-                          {localBotDisplay.toolLabel} · 关联 {conn.linkedGroups.length} 个群
-                        </div>
-                      </td>
-                      <td>
-                        <div className="row-wrap" style={{ gap: 5 }}>
-                          {conn.draft ? (
-                            <span className="pill warn">草稿</span>
-                          ) : !conn.enabled ? (
-                            <span className="pill">已停用</span>
-                          ) : liveAgent?.paused ? (
-                            <span className="pill warn">已暂停</span>
-                          ) : isRunning && (!channel || !liveAgent || channel.authenticated === false || channel.status === 'error') ? (
-                            <span className="pill warn">{runtime.pendingRestart ? '等待重启' : '尚未连接'}</span>
-                          ) : isRunning ? (
-                            <span className="pill ok">就绪</span>
-                          ) : (
-                            <span className="pill">{external ? '未接管' : '等待启动'}</span>
-                          )}
-                          {stat?.lastInboundAt && (
-                            <span className="muted mono" style={{ fontSize: 11.5 }}>
-                              收到 {formatTime(stat.lastInboundAt)}
-                            </span>
-                          )}
-                        </div>
-                      </td>
-                      <td>
-                        {stat?.lastPushAt ? (
-                          <span className={`pill ${stat.lastPushStatus === 'pushed' ? 'ok' : (stat.lastPushStatus === 'failed' ? 'danger' : 'warn')}`}>
-                            {stat.lastPushStatus === 'pushed' ? '已回复' : (stat.lastPushStatus === 'failed' ? '失败' : '已跳过')} · {formatTime(stat.lastPushAt)}
-                          </span>
-                        ) : (
-                          <span className="muted">尚无记录</span>
-                        )}
-                      </td>
-                      <td>
-                        <div className="row" style={{ gap: 6 }}>
-                          <IconButton
-                            icon={ShieldCheck}
-                            label="测试连接"
-                            onClick={() => {
-                              const plat = (['weaver-oa', 'dingtalk', 'feishu', 'wecom', 'wechat'].includes(conn.primaryChannel)
-                                ? conn.primaryChannel
-                                : 'weaver-oa') as PlatformId;
-                              const oaBinding = conn.channelBindings['weaver-oa'];
-                              const bestIp = discovered?.networkInterfaces?.[0]?.address || '127.0.0.1';
-                              const port = snap?.port ?? config.system.port;
-                              const resolvedCallback = oaBinding?.webhookPath
-                                ? resolveOaCallbackUrl({
-                                    publicBaseUrl: config.system.publicBaseUrl,
-                                    detectedTunnels: discovered?.publicTunnels,
-                                    callbackIp: oaBinding.callbackIp,
-                                    fallbackIp: bestIp,
-                                    port,
-                                    webhookPath: oaBinding.webhookPath,
-                                  })
-                                : null;
-                              setTestTarget({
-                                id: conn.id,
-                                name: getPlatformRobotName(conn),
-                                platform: plat,
-                                localTool: conn.localTarget.tool,
-                                localBot: conn.localTarget.botId,
-                                webhookUrl: resolvedCallback?.url,
-                                callbackSource: resolvedCallback?.source,
-                                hasCallbackSecret: Boolean(oaBinding?.hasCallbackSecret),
-                                oaSecurity: oaBinding?.security,
-                                hasSignSecret: Boolean(oaBinding?.hasSignSecret),
-                                hasWebhookToken: Boolean(oaBinding?.hasWebhookToken),
-                              });
-                            }}
-                          />
-                          <IconButton icon={Pencil} label={conn.draft ? '继续设置' : '编辑连接'} onClick={() => onOpenWizard(conn)} />
-                          {isRunning && conn.enabled && !conn.draft && (
-                            <IconButton
-                              icon={liveAgent?.paused ? Play : Pause}
-                              label={liveAgent?.paused ? '恢复连接' : '暂停连接'}
-                              disabled={isTransitioning || Boolean(busyAction)}
-                              disabledHint="正在执行服务操作"
-                              onClick={() => onTogglePause(conn.id)}
-                            />
-                          )}
-                        </div>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          )}
-        </div>
-      </div>
-
       {opsFeedback && (
         <div className={`alert ${opsFeedback.kind}`} style={{ padding: '10px 12px' }}>
           <div className="row-between">
@@ -592,119 +326,12 @@ export function OverviewPage({
         </div>
       )}
 
-      <details className="advanced-ops">
-        <summary>高级维护 · 服务地址、工作区与仓库锁</summary>
-        <div className="row-wrap secondary service-info">
-          <span className="mono">{snap?.host ?? config.system.host}:{snap?.port ?? config.system.port}</span>
-          <span>平台：{config.system.channels.join('、') || '无'}</span>
-          {snap && <span>PID {snap.pid} · {runtime.runtimeInfo?.version} · {snap.activeTasks.length} 个开发任务</span>}
-          <span>最后同步 {formatTime(runtime.updatedAt)}</span>
-        </div>
-      {/* M2 安全运维面板：Worktree GC 预览回收 + 异常残留锁释放 */}
-      <div className="card">
-        <div className="card-header">
-          <h3 className="card-title">
-            <ShieldAlert size={16} />
-            工作区与锁安全运维
-          </h3>
-          <div className="row-wrap">
-            <button
-              className="btn btn-sm"
-              disabled={!isRunning || gcLoading}
-              onClick={() => void handleGcPreview()}
-            >
-              <Trash2 size={13} />
-              {gcLoading ? '扫描中...' : '扫描可回收 Worktree'}
-            </button>
-            <button className="btn btn-sm" onClick={() => onOpenKnownPath('logs')}>
-              <FolderOpen size={13} /> 打开日志目录
-            </button>
-          </div>
-        </div>
-        <div className="card-body stack-sm">
-          {/* 持有中的仓库锁 */}
-          <div className="stack-sm">
-            <div className="row-between">
-              <div style={{ fontWeight: 600, fontSize: 13 }}>
-                <Lock size={13} style={{ verticalAlign: -2, marginRight: 5 }} />
-                当前持有中的仓库锁 · {snap?.locks?.length ?? 0}
-              </div>
-              <span className="muted" style={{ fontSize: 12 }}>仅在 Agent 异常中断导致长期卡锁时人工释放</span>
-            </div>
-            {!snap || snap.locks.length === 0 ? (
-              <div className="muted" style={{ fontSize: 12.5 }}>
-                {isRunning ? '当前没有活跃仓库锁。' : '核心未运行时不持有内存锁。'}
-              </div>
-            ) : (
-              <table className="table">
-                <thead>
-                  <tr>
-                    <th>锁名称</th>
-                    <th>持有人任务</th>
-                    <th>已持有时长</th>
-                    <th style={{ width: 110 }}>操作</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {snap.locks.map((lk) => (
-                    <tr key={lk.name}>
-                      <td className="mono">{lk.name}</td>
-                      <td className="mono">{lk.owner}</td>
-                      <td className="mono muted">{formatDuration(lk.acquiredAt)}</td>
-                      <td>
-                        <IconButton icon={LockOpen} label="强制释放仓库锁" danger onClick={() => setConfirmLock({ name: lk.name, owner: lk.owner })} />
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            )}
-          </div>
-
-          {/* Worktree GC 预览结果 */}
-          {gcPreview && gcPreview.ok && (
-            <div className="card" style={{ background: 'var(--bg-subtle)' }}>
-              <div className="card-header" style={{ background: 'transparent' }}>
-                <span className="card-title" style={{ fontSize: 13 }}>
-                  Worktree 安全回收预览 · 扫描 {gcPreview.scannedRepos ?? 0} 个仓库
-                </span>
-                {gcCleanableCount > 0 && gcPreview.dryRun && (
-                  <button className="btn btn-danger btn-sm" onClick={() => setConfirmGcOpen(true)}>
-                    确认回收 {gcCleanableCount} 项
-                  </button>
-                )}
-              </div>
-              <div className="card-body stack-sm" style={{ fontSize: 12.5 }}>
-                <div className="row-wrap">
-                  <span className="pill info">可安全清理目录：{gcPreview.removed?.length ?? 0}</span>
-                  <span className="pill">幽灵记录：{gcPreview.pruned?.length ?? 0}</span>
-                  <span className="pill warn">受保护跳过：{gcPreview.skipped?.length ?? 0}</span>
-                  <span className="pill">保留活跃/近期目录：{gcPreview.kept?.length ?? 0}</span>
-                </div>
-                {(gcPreview.removed?.length || 0) > 0 && (
-                  <ul style={{ margin: 0, paddingLeft: 18 }}>
-                    {gcPreview.removed!.map((item, idx) => (
-                      <li key={idx} className="mono">[{item.repo}] {item.path} ({item.branch || '-'}, {item.reason})</li>
-                    ))}
-                  </ul>
-                )}
-                {gcCleanableCount === 0 && (
-                  <div className="muted">当前没有需要清理的闲置安全 Worktree 目录。</div>
-                )}
-              </div>
-            </div>
-          )}
-        </div>
-      </div>
-
-      </details>
-
       {/* 最近事件诊断轨迹（支持按异常/连接筛选、点开看完整阶段时间线与一键排查跳转） + 脱敏日志 */}
-      <div className="grid-2">
+      <div className="stack">
         <div className="card">
           <div className="card-header">
             <h3 className="card-title">
-              <Clock size={15} /> 最近消息 · 点击查看详情
+              <Clock size={15} /> 最近消息
             </h3>
             <div className="row" style={{ gap: 6 }}>
               <SegmentedControl
@@ -872,61 +499,6 @@ export function OverviewPage({
         </div>
       </div>
 
-      {/* Worktree GC 二次确认弹窗 */}
-      <Modal
-        open={Boolean(confirmGcOpen && gcPreview)}
-        onClose={() => setConfirmGcOpen(false)}
-        closeDisabled={gcLoading}
-        showCloseButton={false}
-        title="二次确认：安全回收闲置 Worktree"
-      >
-        {gcPreview && (
-          <>
-            <div className="modal-body stack-sm">
-              <div>
-                即将清理 <strong>{gcPreview.removed?.length ?? 0}</strong> 个满足「工作区干净 + 已推送远端」条件的闲置目录，并清除 <strong>{gcPreview.pruned?.length ?? 0}</strong> 条幽灵记录。
-              </div>
-              <div className="muted" style={{ fontSize: 12.5 }}>
-                所有 Git 分支、主仓库以及存在未提交/未推送改动的目录都会完整保留，绝不强删脏目录。
-              </div>
-            </div>
-            <div className="modal-footer">
-              <button className="btn" disabled={gcLoading} onClick={() => setConfirmGcOpen(false)}>取消</button>
-              <button className="btn btn-danger" disabled={gcLoading} onClick={() => void handleGcApply()}>
-                {gcLoading ? '正在清理...' : '确认执行安全清理'}
-              </button>
-            </div>
-          </>
-        )}
-      </Modal>
-
-      {/* 释放残留锁二次确认弹窗 */}
-      <Modal
-        open={Boolean(confirmLock)}
-        onClose={() => setConfirmLock(null)}
-        showCloseButton={false}
-        title="二次确认：强制释放残留锁"
-      >
-        {confirmLock && (
-          <>
-            <div className="modal-body stack-sm">
-              <div>
-                确定要释放锁 <span className="mono"><strong>{confirmLock.name}</strong></span> · 原持有人 <span className="mono">{confirmLock.owner}</span> 吗？
-              </div>
-              <div className="muted" style={{ fontSize: 12.5 }}>
-                请先确认对应任务已不再执行 Git 操作，避免并发合入冲突。
-              </div>
-            </div>
-            <div className="modal-footer">
-              <button className="btn" onClick={() => setConfirmLock(null)}>取消</button>
-              <button className="btn btn-danger" onClick={() => void handleConfirmReleaseLock()}>
-                确认释放锁
-              </button>
-            </div>
-          </>
-        )}
-      </Modal>
-
       {/* M3 事件阶段诊断右侧滑出检视抽屉（接收→绑定匹配→群权限→排队→调用→后台等待→回推） */}
       {selectedTrace && (
         <div className="drawer-backdrop" onClick={() => setSelectedTrace(null)}>
@@ -1019,15 +591,6 @@ export function OverviewPage({
           </div>
         </div>
       )}
-
-      <ConnectionTestModal
-        open={Boolean(testTarget)}
-        target={testTarget}
-        config={config}
-        runtime={runtime}
-        discovered={discovered}
-        onClose={() => setTestTarget(null)}
-      />
     </div>
   );
 }

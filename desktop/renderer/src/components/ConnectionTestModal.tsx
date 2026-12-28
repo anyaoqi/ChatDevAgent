@@ -99,8 +99,8 @@ function buildEventFailureDetail(ev: {
       summary: '已收到消息，但当前未开启向群回推（PUSH_ENABLED=0），测试连接失败。',
       detail: ev.summary || '服务处于仅记录不回推模式。',
       hints: [
-        '前往「系统设置 → 消息策略」开启向群回复消息（PUSH_ENABLED=1）。',
-        '保存后重新点击「开始监听消息」进行测试。',
+        '请确认配置文件中 PUSH_ENABLED 未被关闭（默认开启向群回复）。',
+        '恢复默认后重新点击「开始监听消息」进行测试。',
       ],
     };
   }
@@ -143,7 +143,7 @@ function buildEventFailureDetail(ev: {
       summary: '已收到群消息，但当前发送人不在触发白名单内，已被权限规则忽略。',
       detail: ev.summary || '',
       hints: [
-        '前往「群聊与项目」检查该群的允许触发人员或全局触发白名单配置。',
+        '前往「群聊配置」检查该群的允许触发人员或全局触发白名单配置。',
         '将当前测试账号加入允许触发列表后重试。',
       ],
     };
@@ -165,7 +165,7 @@ function buildEventFailureDetail(ev: {
       reasonCode: 'intake_paused',
       summary: '核心服务当前处于暂停接单状态，已忽略本次消息。',
       detail: ev.summary || '',
-      hints: ['前往「运行概览」恢复全局或该连接的接单状态后再测试。'],
+      hints: ['前往「运行总览」恢复全局或该连接的接单状态后再测试。'],
     };
   }
   return {
@@ -565,7 +565,7 @@ export function ConnectionTestModal({
         ? '正在校验平台应用凭证与接口连通性...'
         : (authResult?.ok
           ? `${authResult.note || '凭证有效，接口连通正常'}${authResult.elapsedMs ? `（${authResult.elapsedMs}ms）` : ''}`
-          : (authResult?.error || '平台凭证校验未通过，请前往「平台机器人」检查应用配置')),
+          : (authResult?.error || '平台凭证校验未通过，请在「连接管理」编辑连接检查凭据配置')),
     },
     {
       key: 'tool',
@@ -628,7 +628,7 @@ export function ConnectionTestModal({
         ? (isLanFallback
           ? `当前回调地址为局域网地址（${target.webhookUrl}），云端 OA 无法直接访问，请前往「系统设置 → 服务与网络」配置内网穿透地址`
           : `回调地址与密钥已就绪：${target.webhookUrl}`)
-        : (!oaSecretReady ? '尚未配置外部回调 Secret，请先保存生成或在「平台机器人」补齐' : '回调地址未完整生成'),
+        : (!oaSecretReady ? '尚未配置外部回调 Secret，请先在编辑连接的「回调配置」中生成保存' : '回调地址未完整生成'),
     });
 
     const sec = target.oaSecurity;

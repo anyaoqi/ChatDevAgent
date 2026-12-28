@@ -7,7 +7,6 @@ import {
   ArrowUp,
   Cpu,
   Ellipsis,
-  FolderGit2,
   Info,
   PanelLeftClose,
   PanelLeftOpen,
@@ -43,38 +42,17 @@ import { ConnectionWizard } from './components/ConnectionWizard';
 import { UpdateModal } from './components/UpdateModal';
 import { OverviewPage } from './pages/OverviewPage';
 import { ConnectionsPage } from './pages/ConnectionsPage';
-import { ChannelsPage } from './pages/ChannelsPage';
 import { activeView, platforms, PLATFORM_LABELS, toolNames, type PlatformId } from './platforms';
-import { AgentsPage } from './pages/AgentsPage';
 import { GroupsPage } from './pages/GroupsPage';
-import { ProjectsPage } from './pages/ProjectsPage';
 import { PatrolPage } from './pages/PatrolPage';
 import { SettingsPage, type SettingsTab } from './pages/SettingsPage';
 
 type NavItemDef = { id: NavRoute; label: string; icon: typeof Activity };
 
-const NAV_GROUPS: Array<{ title: string; items: NavItemDef[] }> = [
-  {
-    title: '工作台',
-    items: [
-      { id: 'overview', label: '总览', icon: Activity },
-    ],
-  },
-  {
-    title: '连接与通道',
-    items: [
-      { id: 'connections', label: '连接管理', icon: ArrowLeftRight },
-      { id: 'channels', label: '平台机器人', icon: Radio },
-      { id: 'agents', label: '本地助手', icon: Cpu },
-    ],
-  },
-  {
-    title: '项目与规则',
-    items: [
-      { id: 'groups', label: '群聊配置', icon: Users },
-      { id: 'projects', label: '项目管理', icon: FolderGit2 },
-    ],
-  },
+const NAV_ITEMS: NavItemDef[] = [
+  { id: 'overview', label: '运行总览', icon: Activity },
+  { id: 'connections', label: '连接管理', icon: ArrowLeftRight },
+  { id: 'groups', label: '群聊配置', icon: Users },
 ];
 
 const PATROL_NAV_ITEM: NavItemDef = { id: 'patrol', label: '缺陷巡检', icon: Radar };
@@ -82,7 +60,7 @@ const PATROL_NAV_ITEM: NavItemDef = { id: 'patrol', label: '缺陷巡检', icon:
 const SETTINGS_NAV: NavItemDef = { id: 'settings', label: '系统设置', icon: Settings };
 
 const ALL_NAV_ITEMS: NavItemDef[] = [
-  ...NAV_GROUPS.flatMap((g) => g.items),
+  ...NAV_ITEMS,
   PATROL_NAV_ITEM,
   SETTINGS_NAV,
 ];
@@ -94,14 +72,12 @@ const IS_WIN_ELECTRON = typeof navigator !== 'undefined'
 export function App() {
   const [collapsed, setCollapsed] = useState(() => localStorage.getItem('sidebarCollapsed') === 'true');
   const [route, setRoute] = useState<NavRoute>('overview');
-  const [settingsTab, setSettingsTab] = useState<SettingsTab>('platforms');
+  const [settingsTab, setSettingsTab] = useState<SettingsTab>('general');
   const [bootstrap, setBootstrap] = useState<BootstrapPayload | null>(null);
   const [config, setConfig] = useState<ConfigurationSnapshot | null>(null);
   const [runtime, setRuntime] = useState<SupervisorState | null>(null);
   const [desktopPrefs, setDesktopPrefs] = useState<DesktopPrefs | null>(null);
-  const [backups, setBackups] = useState<BackupManifest[]>([]);
   const [discovered, setDiscovered] = useState<DiscoveredToolsResult | null>(null);
-  const [channelTab, setChannelTab] = useState<PlatformId>('weaver-oa');
   const [presetBot, setPresetBot] = useState('');
   const visible = useMemo(() => config && activeView(config), [config]);
   const [wizardOpen, setWizardOpen] = useState(false);
@@ -115,9 +91,6 @@ export function App() {
   const [updateState, setUpdateState] = useState<AppUpdateState | null>(null);
   const [updateModalOpen, setUpdateModalOpen] = useState(false);
   const [updateActionBusy, setUpdateActionBusy] = useState(false);
-  const [legacyFocusSeq, setLegacyFocusSeq] = useState(0);
-  const [templateFocusSeq, setTemplateFocusSeq] = useState(0);
-  const [policyPushFocusSeq, setPolicyPushFocusSeq] = useState(0);
   const bootstrapSeqRef = useRef(0);
   const discoverInFlightRef = useRef<Promise<void> | null>(null);
   const themeTransitioningRef = useRef(false);
@@ -252,7 +225,6 @@ export function App() {
       const latest = await window.chatDevDesktop.readConfig();
       if (seq !== bootstrapSeqRef.current) return;
       setConfig(latest.config);
-      setBackups(latest.backups);
       setRuntime(latest.runtimeState);
     } catch (e) {
       if (seq === bootstrapSeqRef.current) {
@@ -270,7 +242,6 @@ export function App() {
       setConfig(data.config);
       setRuntime(data.runtimeState);
       setDesktopPrefs(data.desktopPrefs);
-      setBackups(data.backups);
       setLoadError('');
       if (!skipDiscover) void refreshDiscover();
     } catch (e) {
@@ -357,20 +328,9 @@ export function App() {
 
   const applyNavigate = (nextRoute: NavRoute, subTab?: string) => {
     setRoute(nextRoute);
-    if (nextRoute === 'channels' && subTab) setChannelTab(subTab as PlatformId);
     if (nextRoute === 'settings') {
-      if (subTab === 'legacy') {
-        setSettingsTab('data');
-        setLegacyFocusSeq((n) => n + 1);
-      } else if (subTab === 'template') {
-        setSettingsTab('data');
-        setTemplateFocusSeq((n) => n + 1);
-      } else if (subTab === 'policy:push') {
-        setSettingsTab('policy');
-        setPolicyPushFocusSeq((n) => n + 1);
-      } else {
-        setSettingsTab((subTab || 'platforms') as SettingsTab);
-      }
+      const validTabs: SettingsTab[] = ['general', 'appearance', 'modules', 'about'];
+      setSettingsTab(validTabs.includes(subTab as SettingsTab) ? (subTab as SettingsTab) : 'general');
     }
   };
 
@@ -384,10 +344,10 @@ export function App() {
       handleNavigate('settings', 'platforms');
       return;
     }
-    const targetTool = conn?.localTarget.tool || config?.system.agentBackend || '';
+    const targetTool = config?.system.agentBackend || '';
     if (config && !['openbot', 'mira'].includes(targetTool)) {
       const toolLabel = toolNames[targetTool] || targetTool;
-      setWizardNotice(`当前选择的「${toolLabel}」暂不支持向导自动新建，请先切换为 Mira 或 OpenBot。`);
+      setWizardNotice(`当前选择的「${toolLabel}」暂不支持向导自动配置，请先切换为 Mira 或 OpenBot。`);
       handleNavigate('settings', 'platforms');
       return;
     }
@@ -395,7 +355,7 @@ export function App() {
     setPresetBot(bot);
     setWizardConn(conn || null);
     const ids = config ? platforms(config) : [];
-    setWizardPlatform(defaultPlatform || (ids.includes(channelTab) ? channelTab : ids[0]) || 'weaver-oa');
+    setWizardPlatform(defaultPlatform || ids[0] || 'weaver-oa');
     setWizardOpen(true);
     void refreshDiscover();
   };
@@ -406,7 +366,6 @@ export function App() {
     runtimeState: SupervisorState;
   }) => {
     setConfig(next.config);
-    setBackups(next.backups);
     setRuntime(next.runtimeState);
     void refreshDiscover();
   };
@@ -500,7 +459,6 @@ export function App() {
   }
 
   const ids = platforms(config);
-  const activePlatform = ids.includes(channelTab) ? channelTab : ids[0];
   const external = runtime.status === 'port_conflict' && runtime.portOwner?.isChatDevAgent;
   const channelErrors = config.issues.filter(i => i.level === 'error' && i.scope === 'channel');
   const errorCount = visible.issues.filter(i => i.level === 'error' && i.scope !== 'channel').length;
@@ -545,17 +503,17 @@ export function App() {
       : `发现新版本 v${updateState?.latestVersion || ''}，点击查看更新内容`;
 
   const getNavBadge = (id: NavRoute): { text: string; tone?: 'danger' | 'warn' } | null => {
-    if (id === 'connections' && visible.connections.length > 0) {
-      return { text: String(visible.connections.length) };
-    }
-    if (id === 'channels' && channelErrors.length) {
-      return { text: String(channelErrors.length), tone: 'warn' };
+    if (id === 'connections') {
+      if (channelErrors.length) {
+        return { text: String(channelErrors.length), tone: 'warn' };
+      }
+      const activeCount = visible.connections.filter(
+        (c) => (c.draft && !c.localTarget.botId) || !c.localTarget.tool || c.localTarget.tool === config.system.agentBackend,
+      ).length;
+      if (activeCount > 0) return { text: String(activeCount) };
     }
     if (id === 'groups' && visible.groups.length > 0) {
       return { text: String(visible.groups.length) };
-    }
-    if (id === 'projects' && visible.projects.length > 0) {
-      return { text: String(visible.projects.length) };
     }
     if (id === 'patrol' && patrolSummary.active > 0) {
       return { text: String(patrolSummary.active) };
@@ -580,7 +538,7 @@ export function App() {
         title={collapsed ? item.label : undefined}
         aria-current={route === item.id ? 'page' : undefined}
         className={`nav-item ${route === item.id ? 'active' : ''}`}
-        onClick={() => handleNavigate(item.id, item.id === 'channels' ? channelErrors[0]?.target : undefined)}
+        onClick={() => handleNavigate(item.id)}
       >
         <span className="nav-item-left">
           <Icon size={16} />
@@ -714,7 +672,7 @@ export function App() {
             <Ellipsis size={16} />
           </button>
           <div id="app-menu" ref={(el) => { if (el) el.popover = 'auto'; }} onClick={(e) => e.currentTarget.hidePopover()}>
-            <button type="button" onClick={() => handleNavigate('settings', 'desktop')}><Monitor size={15} /> 桌面与托盘</button>
+            <button type="button" onClick={() => handleNavigate('settings', 'general')}><Monitor size={15} /> 通用设置</button>
             <button type="button" onClick={() => void handleCheckUpdates(true)}><RefreshCw size={15} /> 检查更新</button>
             <button type="button" onClick={() => handleNavigate('settings', 'about')}><Info size={15} /> 关于 ChatBotLink</button>
             <button type="button" onClick={() => void window.chatDevDesktop.quitSafely()}><Power size={15} /> 安全退出程序</button>
@@ -725,17 +683,7 @@ export function App() {
       <div className="app-workspace">
         <aside className="sidebar">
           <nav className="nav-list" id="main-nav" aria-label="主导航">
-            {NAV_GROUPS.map((group) => {
-              const items = group.title === '项目与规则' && patrolEnabled
-                ? [...group.items, PATROL_NAV_ITEM]
-                : group.items;
-              return (
-                <div key={group.title} className="nav-group">
-                  {!collapsed && <div className="nav-group-label">{group.title}</div>}
-                  {items.map(renderNavButton)}
-                </div>
-              );
-            })}
+            {(patrolEnabled ? [...NAV_ITEMS, PATROL_NAV_ITEM] : NAV_ITEMS).map(renderNavButton)}
           </nav>
 
           <div className="sidebar-footer">
@@ -763,14 +711,9 @@ export function App() {
                 </button>
               )}
               {config.hasAnyConfigFile && !config.system.pushEnabled && (
-                <button
-                  type="button"
-                  className="pill warn dry-run-pill"
-                  title="当前处于演练模式，已关闭发回原群聊，点击前往切换"
-                  onClick={() => handleNavigate('settings', 'policy:push')}
-                >
+                <span className="pill warn" title="当前处于演练模式，已关闭发回原群聊">
                   <AlertTriangle size={12} /> 演练模式 · 不发回群聊
-                </button>
+                </span>
               )}
             </div>
             <div className="page-bar-right">
@@ -809,17 +752,6 @@ export function App() {
                 busyAction={busyAction}
                 onStart={handleStartCore}
                 onRestart={handleRestartCore}
-                onTogglePause={(agentId) => void runRuntimeAction('pause', () => {
-                  if (agentId) {
-                    const isPaused = runtime.snapshot?.intake.pausedAgents.includes(agentId);
-                    return isPaused
-                      ? window.chatDevDesktop.resumeIntake(agentId)
-                      : window.chatDevDesktop.pauseIntake(agentId);
-                  }
-                  return runtime.snapshot?.intake.paused
-                    ? window.chatDevDesktop.resumeIntake()
-                    : window.chatDevDesktop.pauseIntake();
-                })}
                 onRefresh={() => void runRuntimeAction('refresh', () => window.chatDevDesktop.refreshSnapshot())}
                 onNavigate={handleNavigate}
                 onOpenWizard={handleOpenWizard}
@@ -838,41 +770,10 @@ export function App() {
               />
             )}
 
-            {route === 'channels' && !activePlatform && <button className="btn" onClick={() => handleNavigate('settings', 'platforms')}>选择聊天平台</button>}
-            {route === 'channels' && activePlatform && (
-              <ChannelsPage
-                activePlatform={activePlatform}
-                setActivePlatform={setChannelTab}
-                config={config}
-                runtime={runtime}
-                discovered={discovered}
-                onNavigate={handleNavigate}
-                onConfigUpdated={handleConfigUpdated}
-              />
-            )}
-
-            {route === 'agents' && (
-              <AgentsPage
-                config={visible}
-                discovered={discovered}
-                onRefreshDiscover={refreshDiscover}
-                onCreateConnection={(botId) => handleOpenWizard(null, undefined, botId)}
-                onConfigUpdated={handleConfigUpdated}
-              />
-            )}
-
             {route === 'groups' && (
               <GroupsPage
                 config={visible}
                 runtime={runtime}
-                onNavigate={handleNavigate}
-                onConfigUpdated={handleConfigUpdated}
-              />
-            )}
-
-            {route === 'projects' && (
-              <ProjectsPage
-                config={visible}
                 onConfigUpdated={handleConfigUpdated}
               />
             )}
@@ -896,8 +797,6 @@ export function App() {
                 config={config}
                 runtime={runtime}
                 desktopPrefs={desktopPrefs}
-                backups={backups}
-                repoRoot={bootstrap.homeCtx.repoRoot}
                 appVersion={bootstrap.appVersion}
                 electronVersion={bootstrap.electronVersion}
                 platform={bootstrap.platform}
@@ -907,18 +806,12 @@ export function App() {
                 onOpenReleasePage={() => void window.chatDevDesktop.openReleasePage?.()}
                 onOpenChangelog={() => void window.chatDevDesktop.openChangelogPage?.()}
                 isPackaged={Boolean(bootstrap.homeCtx.isPackaged)}
-                discovered={discovered}
-                legacyFocusSeq={legacyFocusSeq}
-                templateFocusSeq={templateFocusSeq}
-                policyPushFocusSeq={policyPushFocusSeq}
                 restarting={busyAction === 'restart' || runtime.status === 'restarting'}
                 onRestartCore={handleRestartCore}
                 onConfigUpdated={handleConfigUpdated}
                 onPrefsUpdated={setDesktopPrefs}
-                onOpenKnownPath={(key) => void window.chatDevDesktop.openKnownPath(key)}
                 onNavigate={handleNavigate}
                 patrolSummary={patrolSummary}
-                onReloadAll={() => void runRuntimeAction('reload')}
               />
             )}
           </ErrorBoundary>
@@ -940,7 +833,6 @@ export function App() {
           onClose={() => setWizardOpen(false)}
           onPersisted={(next) => {
             setConfig(next.config);
-            setBackups(next.backups);
             setRuntime(next.runtimeState);
           }}
           onCompleted={(next) => {

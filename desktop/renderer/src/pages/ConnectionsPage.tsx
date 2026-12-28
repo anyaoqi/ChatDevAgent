@@ -1,5 +1,4 @@
 import {
-  findLocalBotBindings,
   getPlatformRobotName,
   resolveLocalBotDisplay,
   resolveOaCallbackUrl,
@@ -15,8 +14,6 @@ import {
   Copy,
   Pencil,
   Plus,
-  RefreshCw,
-  Repeat,
   Save,
   ShieldCheck,
   Sliders,
@@ -33,8 +30,8 @@ import type {
 import {
   ActionMenu,
   ChipToggle,
+  copyTextToClipboard,
   Modal,
-  OptionCard,
   SegmentedControl,
   ToggleSwitch,
 } from '../components/Controls';
@@ -68,27 +65,14 @@ export function ConnectionsPage({
   const [unbindError, setUnbindError] = useState('');
   const [testTarget, setTestTarget] = useState<ConnectionTestTarget | null>(null);
 
-  // 高级设置 · 并发、项目文件、群回复与 Mira 调用方式
+  // 高级设置 · 并发、群回复与 Mira 调用方式
   const [policyTarget, setPolicyTarget] = useState<ConnectionView | null>(null);
   const [policyName, setPolicyName] = useState('');
   const [policyMaxConcurrent, setPolicyMaxConcurrent] = useState<'1' | '2' | '3'>('1');
-  const [policyContextRepos, setPolicyContextRepos] = useState(false);
-  const [policyContextWorktree, setPolicyContextWorktree] = useState(false);
   const [policyRequirePublicTag, setPolicyRequirePublicTag] = useState(false);
   const [policyMiraMode, setPolicyMiraMode] = useState<'chat' | 'session'>('chat');
   const [policySaving, setPolicySaving] = useState(false);
   const [policyError, setPolicyError] = useState('');
-
-  // 安全换绑状态
-  const [rebindTarget, setRebindTarget] = useState<ConnectionView | null>(null);
-  const [rebindTool, setRebindTool] = useState<'mira' | 'openbot'>('mira');
-  const [rebindBot, setRebindBot] = useState('');
-  const [rebindMiraMode, setRebindMiraMode] = useState<'chat' | 'session'>('chat');
-  const [rebindRoom, setRebindRoom] = useState('');
-  const [rebindAs, setRebindAs] = useState('');
-  const [manualBotInput, setManualBotInput] = useState(false);
-  const [rebindBusy, setRebindBusy] = useState(false);
-  const [rebindError, setRebindError] = useState('');
 
   const [feedback, setFeedback] = useState<{ kind: 'ok' | 'danger'; text: string } | null>(null);
   const bestIp = discovered?.networkInterfaces?.[0]?.address || '127.0.0.1';
@@ -102,8 +86,6 @@ export function ConnectionsPage({
     setPolicyMaxConcurrent(
       conn.maxConcurrent === 2 ? '2' : (conn.maxConcurrent === 3 ? '3' : '1'),
     );
-    setPolicyContextRepos(conn.context.repos);
-    setPolicyContextWorktree(conn.context.worktree);
     setPolicyRequirePublicTag(conn.reply.requirePublicTag);
     setPolicyMiraMode(conn.localTarget.botMode === 'session' ? 'session' : 'chat');
   }
@@ -134,8 +116,8 @@ export function ConnectionsPage({
           localBot: policyTarget.localTarget.botId,
           miraMode: policyTarget.localTarget.tool === 'mira' ? policyMiraMode : undefined,
           maxConcurrent: Number(policyMaxConcurrent),
-          contextRepos: policyContextRepos,
-          contextWorktree: policyContextWorktree,
+          contextRepos: policyTarget.context.repos,
+          contextWorktree: policyTarget.context.worktree,
           requirePublicTag: policyRequirePublicTag,
           extensions: policyTarget.extensions,
           draft: Boolean(policyTarget.draft),
@@ -152,7 +134,7 @@ export function ConnectionsPage({
       if (res.config && res.backups && res.runtimeState) {
         onConfigUpdated({ config: res.config, backups: res.backups, runtimeState: res.runtimeState });
       }
-      setFeedback({ kind: 'ok', text: `已保存「${nextName}」的并发、项目文件与群回复策略，原配置已自动备份。` });
+      setFeedback({ kind: 'ok', text: `已保存「${nextName}」的并发与群回复策略，原配置已自动备份。` });
     } catch (e) {
       setPolicyError(`保存高级策略失败：${e instanceof Error ? e.message : String(e)}`);
     } finally {
@@ -282,67 +264,21 @@ export function ConnectionsPage({
     }
   }
 
-  function openRebindModal(conn: ConnectionView) {
-    setFeedback(null);
-    setRebindError('');
-    setRebindTarget(conn);
-    const tool = conn.localTarget.tool === 'openbot'
-      ? 'openbot'
-      : (conn.localTarget.tool === 'mira' ? 'mira' : (config.system.agentBackend === 'openbot' ? 'openbot' : 'mira'));
-    setRebindTool(tool);
-    setRebindBot(conn.localTarget.tool === tool ? conn.localTarget.botId : '');
-    setRebindMiraMode(conn.localTarget.botMode === 'session' ? 'session' : 'chat');
-    setRebindRoom('');
-    setRebindAs('');
-    setManualBotInput(false);
-    void onRefreshDiscover();
-  }
-
-  async function handleConfirmRebind() {
-    if (!rebindTarget || !rebindBot.trim()) return;
-    setRebindBusy(true);
-    setFeedback(null);
-    setRebindError('');
-    try {
-      const res = await window.chatDevDesktop.rebindConnection({
-        id: rebindTarget.id,
-        localTool: rebindTool,
-        localBot: rebindBot.trim(),
-        miraMode: rebindMiraMode,
-        miraChatRoom: rebindRoom.trim() || undefined,
-        miraChatAs: rebindAs.trim() || undefined,
-        expectedMtimeMs: config.files.agents.mtimeMs,
-      });
-      if (!res.ok) {
-        setRebindError(res.error || '安全换绑失败，已保留原绑定');
-        return;
-      }
-      setRebindTarget(null);
-      if (res.config && res.backups && res.runtimeState) {
-        onConfigUpdated({ config: res.config, backups: res.backups, runtimeState: res.runtimeState });
-      }
-      setFeedback({
-        kind: 'ok',
-        text: `安全换绑成功：${rebindTarget.name} 现已固定绑定至 ${rebindTool} / ${rebindBot.trim()}，已清理 ${res.result?.clearedSessions ?? 0} 条旧会话并自动备份原配置。`,
-      });
-    } catch (e) {
-      setRebindError(`安全换绑异常：${e instanceof Error ? e.message : String(e)}`);
-    } finally {
-      setRebindBusy(false);
-    }
-  }
-
-  const rebindToolInfo = discovered?.tools?.[rebindTool] || null;
-  const rebindActiveJobs = rebindTarget && runtime.snapshot
-    ? runtime.snapshot.queue.running.filter((j) => j.agentId === rebindTarget.id).length
-      + runtime.snapshot.queue.pending.filter((j) => j.agentId === rebindTarget.id).length
-    : 0;
+  const activeBackend = config.system.agentBackend;
+  const activeBackendLabel = toolNames[activeBackend] || activeBackend;
+  const activeToolConnections = config.connections.filter(
+    (c) => (c.draft && !c.localTarget.botId) || !c.localTarget.tool || c.localTarget.tool === activeBackend,
+  );
+  const inactiveToolConnections = config.connections.filter(
+    (c) => !(c.draft && !c.localTarget.botId) && Boolean(c.localTarget.tool) && c.localTarget.tool !== activeBackend,
+  );
+  const enabledCount = activeToolConnections.filter((c) => c.enabled && !c.draft).length;
 
   return (
     <div className="stack">
       <div className="row-between">
         <span className="secondary">
-          已启用 {config.connections.filter((c) => c.enabled && !c.draft).length} 条 · 点击「功能」标签可调整并发、项目文件与群回复策略
+          当前本地助手工具：{activeBackendLabel} · 已启用 {enabledCount} 条 · 点击「功能」标签可调整并发与群回复策略
         </span>
         <button type="button" className="btn btn-primary btn-sm" onClick={() => onOpenWizard(null)}>
           <Plus size={14} /> 新建连接
@@ -354,13 +290,16 @@ export function ConnectionsPage({
       <div className="card">
         <div className="card-header">
           <h3 className="card-title">
-            <ArrowLeftRight size={15} /> 机器人连接 · {config.connections.length}
+            <ArrowLeftRight size={15} /> 机器人连接 · {activeBackendLabel} · {activeToolConnections.length}
           </h3>
         </div>
         <div className="card-body" style={{ padding: 0 }}>
-          {config.connections.length === 0 ? (
+          {activeToolConnections.length === 0 ? (
             <div className="empty-state">
-              <div>还没有连接。点击右上角「新建连接」开始设置。</div>
+              <div>当前本地助手工具（{activeBackendLabel}）还没有连接配置，请新建连接。</div>
+              <button type="button" className="btn btn-primary btn-sm" onClick={() => onOpenWizard(null)}>
+                <Plus size={14} /> 新建连接
+              </button>
             </div>
           ) : (
             <table className="table">
@@ -375,7 +314,7 @@ export function ConnectionsPage({
                 </tr>
               </thead>
               <tbody>
-                {config.connections.map((c) => {
+                {activeToolConnections.map((c) => {
                   const oa = config.system.channels.includes('weaver-oa') ? c.channelBindings['weaver-oa'] : undefined;
                   const platformDisplayName = getPlatformRobotName(c);
                   const localBotDisplay = resolveLocalBotDisplay(
@@ -429,11 +368,9 @@ export function ConnectionsPage({
                           type="button"
                           className="policy-trigger"
                           onClick={() => openPolicyModal(c)}
-                          title="点击调整并发、项目文件与群回复策略"
+                          title="点击调整并发与群回复策略"
                         >
                           <div className="row-wrap" style={{ gap: 5 }}>
-                            {c.context.repos && <span className="pill info">仓库</span>}
-                            {c.context.worktree && <span className="pill signal">独立工作区</span>}
                             {c.reply.requirePublicTag && <span className="pill">仅群回复</span>}
                             <span className="pill">
                               同时 {c.maxConcurrent ?? (['mira', 'openbot'].includes(c.localTarget.tool) ? 1 : config.system.agentMaxConcurrent)} 条
@@ -477,12 +414,6 @@ export function ConnectionsPage({
                                 icon: Sliders,
                                 onClick: () => openPolicyModal(c),
                               },
-                              ...(!c.draft ? [{
-                                id: 'rebind',
-                                label: '安全换绑助手',
-                                icon: Repeat,
-                                onClick: () => openRebindModal(c),
-                              }] : []),
                               ...(c.localTarget.botId ? [{
                                 id: 'unbind',
                                 label: '断开连接（解除关联）',
@@ -494,9 +425,10 @@ export function ConnectionsPage({
                                 label: '复制回调地址',
                                 icon: Copy,
                                 onClick: () => {
-                                  void navigator.clipboard.writeText(fullUrl).then(() => {
-                                    setFeedback({ kind: 'ok', text: `已复制 ${c.name} 的回调地址。` });
-                                  }).catch(() => {});
+                                  void copyTextToClipboard(fullUrl).then((ok) => {
+                                    if (ok) setFeedback({ kind: 'ok', text: `已复制 ${c.name} 的回调地址。` });
+                                    else setFeedback({ kind: 'danger', text: '复制回调地址失败，请手动复制。' });
+                                  });
                                 },
                               }] : []),
                               {
@@ -518,6 +450,75 @@ export function ConnectionsPage({
           )}
         </div>
       </div>
+
+      {inactiveToolConnections.length > 0 && (
+        <div className="card">
+          <div className="card-header">
+            <h3 className="card-title">
+              <AlertCircle size={15} /> 其他本地助手工具的连接（已自动失效停用）· {inactiveToolConnections.length}
+            </h3>
+          </div>
+          <div className="card-body" style={{ padding: 0 }}>
+            <div className="muted" style={{ padding: '10px 16px', fontSize: 12.5, borderBottom: '1px solid var(--border)' }}>
+              切换本地助手工具后，原工具下的连接已自动取消启用。如需迁移至当前工具（{activeBackendLabel}）请点击「编辑」重新选择助手，或切回原工具后直接启用。
+            </div>
+            <table className="table">
+              <thead>
+                <tr>
+                  <th style={{ width: 84 }}>状态</th>
+                  <th>平台机器人</th>
+                  <th>原本地助手</th>
+                  <th style={{ width: 80 }}>关联群</th>
+                  <th style={{ width: 170 }}>操作</th>
+                </tr>
+              </thead>
+              <tbody>
+                {inactiveToolConnections.map((c) => {
+                  const platformDisplayName = getPlatformRobotName(c);
+                  const localBotDisplay = resolveLocalBotDisplay(
+                    discovered,
+                    c.localTarget.tool,
+                    c.localTarget.botId,
+                    c.localTarget.botMode,
+                  );
+                  return (
+                    <tr key={c.id} style={{ opacity: 0.78 }}>
+                      <td>
+                        <span className="pill warn">已失效</span>
+                      </td>
+                      <td>
+                        <strong className="entity">
+                          <Bot size={17} /> {platformDisplayName}
+                        </strong>
+                        <div className="muted meta">
+                          {PLATFORM_LABELS[c.primaryChannel as PlatformId]}
+                        </div>
+                      </td>
+                      <td>
+                        <div title={localBotDisplay.id || undefined}>
+                          <strong>{localBotDisplay.name}</strong>
+                        </div>
+                        <div className="muted meta">{localBotDisplay.toolLabel}</div>
+                      </td>
+                      <td>{c.linkedGroups.length} 个群</td>
+                      <td>
+                        <div className="actions">
+                          <button type="button" className="btn btn-sm" onClick={() => onOpenWizard(c)}>
+                            <Pencil size={13} /> 编辑
+                          </button>
+                          <button type="button" className="btn btn-sm btn-danger" onClick={() => setConfirmDelete(c)}>
+                            <Trash2 size={13} /> 删除
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
 
       {/* 独立测试连接弹窗 */}
       <ConnectionTestModal
@@ -574,18 +575,8 @@ export function ConnectionsPage({
               </div>
 
               <div className="stack-sm">
-                <div style={{ fontWeight: 600, fontSize: 13 }}>项目文件与群回复策略</div>
+                <div style={{ fontWeight: 600, fontSize: 13 }}>群回复策略</div>
                 <div className="row-wrap">
-                  <ChipToggle
-                    selected={policyContextRepos}
-                    label="注入关联项目本地仓库路径"
-                    onClick={() => setPolicyContextRepos((v) => !v)}
-                  />
-                  <ChipToggle
-                    selected={policyContextWorktree}
-                    label="启用托管 Worktree 上下文"
-                    onClick={() => setPolicyContextWorktree((v) => !v)}
-                  />
                   <ChipToggle
                     selected={policyRequirePublicTag}
                     label="仅外发【群回复】标签内容"
@@ -620,157 +611,6 @@ export function ConnectionsPage({
                 onClick={() => void handleSavePolicy()}
               >
                 <Save size={14} /> {policySaving ? '保存中...' : '保存策略'}
-              </button>
-            </div>
-          </>
-        )}
-      </Modal>
-
-      {/* M3 安全换绑弹窗（预览受影响群 + 自动暂停接单 + 清空旧会话 + 备份落盘） */}
-      <Modal
-        open={Boolean(rebindTarget)}
-        onClose={() => setRebindTarget(null)}
-        closeDisabled={rebindBusy}
-        panelClassName="wide"
-        title={
-          <>
-            <Repeat size={16} /> 安全换绑本地助手：{rebindTarget ? getPlatformRobotName(rebindTarget) : ''}
-          </>
-        }
-      >
-        {rebindTarget && (
-          <>
-            <div className="modal-body stack">
-              {rebindError && (
-                <div className="alert danger" role="alert" style={{ padding: '10px 12px' }}>
-                  {rebindError}
-                </div>
-              )}
-              <div className="binding-banner">
-                <div>
-                  当前绑定：<strong>{getPlatformRobotName(rebindTarget)}</strong> ⇄{' '}
-                  {(() => {
-                    const lb = resolveLocalBotDisplay(discovered, rebindTarget.localTarget.tool, rebindTarget.localTarget.botId);
-                    return (
-                      <span title={lb.id || undefined}>
-                        {toolNames[rebindTarget.localTarget.tool] || rebindTarget.localTarget.tool} / <strong>{lb.name}</strong>
-                      </span>
-                    );
-                  })()}
-                </div>
-                <span className="pill ink">影响 {rebindTarget.linkedGroups.length} 个群</span>
-              </div>
-
-              <div className="alert info" style={{ padding: '10px 12px' }}>
-                <div className="alert-title"><ShieldCheck size={15} /> 换绑影响范围与安全保障</div>
-                <div>
-                  受影响群：{rebindTarget.linkedGroups.length > 0 ? rebindTarget.linkedGroups.map((g) => g.name).join('、') : '暂未绑定特定群，按全局生效'}。
-                  {rebindActiveJobs > 0 && ` 当前该连接有 ${rebindActiveJobs} 条运行/排队任务，旧请求将按原快照完成。`}
-                  确认后将自动暂停本连接接单 → 清空旧助手会话 ID → 备份并原子切换 → 恢复接单。
-                </div>
-              </div>
-
-              {(() => {
-                const candidateTools = new Set<'mira' | 'openbot'>();
-                if (config.system.agentBackend === 'openbot') candidateTools.add('openbot');
-                else if (config.system.agentBackend === 'mira') candidateTools.add('mira');
-                if (rebindTarget.localTarget.tool === 'mira' || rebindTarget.localTarget.tool === 'openbot') {
-                  candidateTools.add(rebindTarget.localTarget.tool);
-                }
-                if (candidateTools.size === 0) candidateTools.add(rebindTool);
-                const toolOptions = [...candidateTools].map((t) => ({
-                  value: t,
-                  label: toolNames[t] || t,
-                }));
-                return (
-                  <div className="row-between">
-                    <div className="row-wrap">
-                      <strong>本地工具</strong>
-                      {toolOptions.length > 1 ? (
-                        <SegmentedControl
-                          options={toolOptions}
-                          value={rebindTool}
-                          onChange={(nextTool) => {
-                            setRebindTool(nextTool);
-                            setRebindBot(rebindTarget.localTarget.tool === nextTool ? rebindTarget.localTarget.botId : '');
-                            setRebindRoom('');
-                            setRebindAs('');
-                            setManualBotInput(false);
-                          }}
-                        />
-                      ) : (
-                        <span className="pill ink">{toolNames[rebindTool] || rebindTool}</span>
-                      )}
-                      <span className={rebindToolInfo?.running ? 'pill ok' : 'pill warn'}>
-                        {rebindToolInfo?.running ? '运行中' : rebindToolInfo?.installed ? '未运行' : '未检测到'}
-                      </span>
-                    </div>
-                    <div className="row">
-                      {rebindTool === 'mira' && (
-                        <SegmentedControl
-                          options={[
-                            { value: 'chat', label: '助手聊天窗口' },
-                            { value: 'session', label: '工作台会话' },
-                          ]}
-                          value={rebindMiraMode}
-                          onChange={setRebindMiraMode}
-                        />
-                      )}
-                      <button className="btn btn-sm" onClick={() => void onRefreshDiscover()}>
-                        <RefreshCw size={12} /> 刷新列表
-                      </button>
-                      <button className="btn btn-sm" onClick={() => setManualBotInput((v) => !v)}>
-                        {manualBotInput ? '点选列表' : '手动填写'}
-                      </button>
-                    </div>
-                  </div>
-                );
-              })()}
-
-              {!manualBotInput && rebindToolInfo && rebindToolInfo.bots.length > 0 ? (
-                <div className="grid-2">
-                  {rebindToolInfo.bots.map((bot) => {
-                    const otherBounds = findLocalBotBindings(config.connections, rebindTool, bot.id, rebindTarget.id);
-                    const isBoundByOther = otherBounds.length > 0;
-                    return (
-                      <OptionCard
-                        key={bot.id}
-                        selected={rebindBot === bot.id}
-                        disabled={isBoundByOther}
-                        title={bot.name}
-                        badge={
-                          isBoundByOther
-                            ? <span className="pill warn">已被 {otherBounds.map((b) => getPlatformRobotName(b)).join('、')} 绑定</span>
-                            : <span className="pill ok">空闲可选</span>
-                        }
-                        description={<span className="mono">ID: {bot.id}</span>}
-                        onClick={() => {
-                          setRebindBot(bot.id);
-                          setRebindRoom(bot.roomId || '');
-                          setRebindAs(bot.peerUid || '');
-                        }}
-                      />
-                    );
-                  })}
-                </div>
-              ) : (
-                <div className="field">
-                  <label>新目标本地助手标识</label>
-                  <input value={rebindBot} onChange={(e) => setRebindBot(e.target.value)} placeholder={rebindTool === 'mira' ? 'dev-agent' : '开发Agent'} />
-                </div>
-              )}
-            </div>
-            <div className="modal-footer">
-              <button className="btn" disabled={rebindBusy} onClick={() => setRebindTarget(null)}>取消</button>
-              <button
-                className="btn btn-primary"
-                disabled={rebindBusy || !rebindBot.trim()}
-                onClick={() => void handleConfirmRebind()}
-              >
-                <Repeat size={14} />
-                {rebindBusy
-                  ? '正在安全换绑...'
-                  : `确认换绑到 ${toolNames[rebindTool] || rebindTool} / ${(rebindBot && resolveLocalBotDisplay(discovered, rebindTool, rebindBot).name) || '...'}`}
               </button>
             </div>
           </>
@@ -850,7 +690,7 @@ export function ConnectionsPage({
                 </div>
               )}
               <div className="muted" style={{ fontSize: 12.5 }}>
-                移除仅作用于本机配置并自动备份，绝不会删除平台机器人、本地助手或仓库。
+                移除仅作用于本机配置并自动备份，绝不会删除平台机器人或本地助手。
               </div>
             </div>
             <div className="modal-footer">
